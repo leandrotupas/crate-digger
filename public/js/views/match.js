@@ -1,4 +1,4 @@
-import { h, clear, btn, link, art, notice, empty, energyDots, trackName, select } from '../ui.js';
+import { h, clear, btn, link, art, notice, empty, energyDots, trackName, select, crumb } from '../ui.js';
 import { get } from '../api.js';
 import { state, ensureTracks } from '../state.js';
 import { matchTracks, harmonic, formatKey, CAMELOT_CODES, parseCode } from '/shared/camelot.js';
@@ -28,7 +28,7 @@ export async function render(root, { params, query }) {
 
   const missing = !ref.bpm && !ref.camelot;
   root.append(
-    h('div', { class: 'page-head' }, h('div', null, h('p', { class: 'eyebrow' }, link('Track', `/track/${ref.id}`), ' · Match'), h('h1', 'Compatible tracks'),
+    h('div', { class: 'page-head' }, h('div', null, crumb(ref.title, `/track/${ref.id}`), h('h1', 'Compatible tracks'),
       h('p', 'Harmonic matches use the Camelot wheel. Tempo matches allow for your BPM tolerance and show half- and double-time relationships separately.'))),
     h('div', { class: 'match-layout' },
       h('aside', { class: 'stack' },

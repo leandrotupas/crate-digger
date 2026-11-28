@@ -4,7 +4,8 @@ import { post, patch } from './api.js';
 import { state, upsertTrack, removeTracks, refreshCrates, refreshTracks } from './state.js';
 import { STATUSES, statusLabel } from '/shared/export.js';
 import { formatKey, CAMELOT_CODES } from '/shared/camelot.js';
-import { pickCratesDialog, exportCsv, exportM3uDialog, shoppingDialog, setStatus } from './actions.js';
+import { pickCratesDialog, exportCsv, exportM3uDialog, shoppingDialog, setStatus, addToSetDialog } from './actions.js';
+import { AVAILABILITY } from '/shared/export.js';
 
 const SORTS = [
   ['added_desc', 'Date added (newest)'], ['added_asc', 'Date added (oldest)'], ['updated_desc', 'Recently updated'],
@@ -108,11 +109,16 @@ export function trackCollection(opts) {
   const viewBtns = [['table', 'rows', 'Table view'], ['grid', 'grid', 'Artwork grid']].map(([v, ico, label]) =>
     btn('', () => { view = v; try { localStorage.setItem(VIEW_KEY, v); } catch { /* ignore */ } draw(); }, { cls: 'icon sm', ico, title: label, 'aria-pressed': String(view === v), dataset: { view: v } }));
 
+  // Filters stay folded away until asked for, or while any is active.
+  let filtersOpen = false;
+  const filterPanel = h('div', { class: 'filters-panel hidden', id: `filters-${Math.random().toString(36).slice(2, 8)}`, role: 'group', 'aria-label': 'Filters' }, genreSel, statusSel, keySel, energySel, bpmMin, bpmMax, reset);
+  const filterBtn = h('button', { type: 'button', class: 'btn sm', 'aria-expanded': 'false', 'aria-controls': filterPanel.id, onclick: () => { filtersOpen = !filtersOpen; draw(); if (filtersOpen) genreSel.focus(); } }, icon('filter'), 'Filters');
   const bulk = h('div', { class: 'bulkbar hidden', role: 'region', 'aria-label': 'Bulk actions' });
   const body = h('div');
   const countEl = h('span', { class: 'muted small', 'aria-live': 'polite' });
   root.append(
-    h('div', { class: 'toolbar' }, q, h('div', { class: 'filters' }, genreSel, statusSel, keySel, energySel, bpmMin, bpmMax, sortSel, reset), h('div', { class: 'row', style: { 'margin-left': 'auto' } }, countEl, viewBtns)),
+    h('div', { class: 'toolbar' }, q, filterBtn, sortSel, h('div', { class: 'row', style: { 'margin-left': 'auto' } }, countEl, viewBtns)),
+    filterPanel,
     bulk, body);
 
   function current() { return sortTracks(filterTracks(opts.getTracks(), f), sort); }
@@ -147,6 +153,16 @@ export function trackCollection(opts) {
       btn('Clear', () => { sel.clear(); draw(); }, { cls: 'ghost sm' }),
       statusChange,
       btn('Add to crate', async () => { if (await pickCratesDialog(ids, { exclude: opts.crate?.id })) { opts.onChange?.(); draw(); } }, { cls: 'sm', ico: 'plus' }),
+      btn('Add to set', () => addToSetDialog(sortTracks(chosen, sort).map((t) => t.id)), { cls: 'sm', ico: 'sets' }),
+      select([['-', 'Availability…'], ...AVAILABILITY.map(([k, l]) => [k, l])], '-', { 'aria-label': 'Set availability of selected', onchange: async (e) => {
+        if (e.target.value === '-') return;
+        try {
+          const r = await post('/api/tracks/bulk', { ids, action: 'update', patch: { availability: e.target.value } });
+          r.tracks.forEach(upsertTrack);
+          toast(`Updated ${ids.length} track${ids.length > 1 ? 's' : ''}`);
+          opts.onChange?.(); draw();
+        } catch (err) { toastError(err); }
+      } }),
       move,
       opts.crate ? btn('Remove from crate', async () => {
         if (!await confirmDialog({ title: `Remove ${ids.length} track${ids.length > 1 ? 's' : ''} from ${opts.crate.name}?`, text: 'They stay in your library and other crates.', confirm: 'Remove' })) return;
@@ -237,6 +253,11 @@ export function trackCollection(opts) {
     viewBtns.forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.view === view)));
     const filtered = Object.entries(f).some(([, v]) => v);
     reset.classList.toggle('hidden', !filtered);
+    const active = ['genre', 'status', 'key', 'energy', 'bpmMin', 'bpmMax', 'tag'].filter((k) => f[k]).length;
+    const show = filtersOpen || active > 0;
+    filterPanel.classList.toggle('hidden', !show);
+    filterBtn.setAttribute('aria-expanded', String(show));
+    filterBtn.replaceChildren(icon('filter'), 'Filters', active ? h('span', { class: 'count-dot', 'aria-label': `${active} active` }, active) : '');
     drawBulk(list);
     if (!all.length) return clear(body, opts.emptyState || empty('No tracks yet', 'Save tracks from Discover or Tracklists.'));
     if (!list.length) return clear(body, empty('No tracks match', 'Try clearing a filter.', btn('Clear filters', () => reset.click())));

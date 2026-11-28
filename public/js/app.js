@@ -1,7 +1,7 @@
 import { h, clear, icon, link, toastError } from './ui.js';
 import { get, setUnauthorizedHandler } from './api.js';
 import { state, bootstrap, subscribe } from './state.js';
-import { addToCrate } from './actions.js';
+import { addToCrate, quickDigDialog } from './actions.js';
 import { navigate, setRouter } from './router.js';
 
 const VIEWS = {
@@ -13,6 +13,8 @@ const VIEWS = {
   track: () => import('./views/track.js'),
   match: () => import('./views/match.js'),
   settings: () => import('./views/settings.js'),
+  sets: () => import('./views/sets.js'),
+  inbox: () => import('./views/inbox.js'),
 };
 const NAV = [
   ['discover', 'Discover'],
@@ -20,6 +22,8 @@ const NAV = [
   ['explore', 'Explore'],
   ['crates', 'My Crates'],
   ['library', 'Library'],
+  ['sets', 'Sets'],
+  ['inbox', 'Dig queue'],
 ];
 
 const root = document.getElementById('app');
@@ -73,7 +77,8 @@ function renderSidebar() {
     state.crates.length ? h('p', { class: 'drag-hint' }, 'Drag tracks here to add them.') : null);
   clear(sidebar,
     brand(),
-    h('nav', { class: 'nav', 'aria-label': 'Main' }, NAV.map(([id, label]) => h('a', { href: `/${id}`, 'data-link': true, 'aria-current': current === id ? 'page' : null }, icon(id), label))),
+    h('nav', { class: 'nav', 'aria-label': 'Main' }, NAV.map(([id, label]) => h('a', { href: `/${id}`, 'data-link': true, 'aria-current': current === id ? 'page' : null }, icon(id), label,
+      id === 'inbox' && state.stats.dig_open ? h('span', { class: 'badge', 'aria-label': `${state.stats.dig_open} open` }, state.stats.dig_open) : null))),
     crates,
     h('div', { class: 'side-foot' },
       h('nav', { class: 'nav', 'aria-label': 'Account' }, h('a', { href: '/settings', 'data-link': true, 'aria-current': current === 'settings' ? 'page' : null }, icon('settings'), 'Settings')),
@@ -94,7 +99,8 @@ function topbar() {
     document.body.append(h('div', { class: 'scrim', onclick: closeMenu }));
     sidebar.querySelector('a')?.focus();
   } }, icon('menu'));
-  return h('header', { class: 'topbar' }, menu, form, h('span', { class: 'kbd', title: 'Press / to search' }, '/'));
+  const dig = h('button', { class: 'btn sm', type: 'button', title: 'Add something to the dig queue', onclick: quickDigDialog }, icon('inbox'), h('span', { class: 'hide-sm' }, 'Dig later'));
+  return h('header', { class: 'topbar' }, menu, form, h('span', { class: 'kbd', title: 'Press / to search' }, '/'), dig);
 }
 
 function shell() {
@@ -102,7 +108,7 @@ function shell() {
   main = h('main', { id: 'main', class: 'content', tabindex: '-1' });
   clear(root, h('div', { class: 'shell' }, sidebar, h('div', { class: 'main' }, topbar(), main)));
   renderSidebar();
-  subscribe((what) => { if (['crates', 'all'].includes(what)) renderSidebar(); });
+  subscribe((what) => { if (['crates', 'all', 'stats'].includes(what)) renderSidebar(); });
   addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(); });
 }
 

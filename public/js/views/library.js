@@ -1,9 +1,9 @@
-import { h, clear, btn, link, empty, toast, toastError, confirmDialog, art, notice, trackName } from '../ui.js';
+import { h, clear, btn, link, empty, toast, toastError, confirmDialog, art, notice, trackName, menu } from '../ui.js';
 import { get, post } from '../api.js';
 import { state, ensureTracks, refreshTracks, refreshCrates, subscribe } from '../state.js';
 import { setQuery } from '../router.js';
 import { trackCollection, statusPill } from '../tracktable.js';
-import { exportCsv, exportM3uDialog, shoppingDialog } from '../actions.js';
+import { exportCsv, exportM3uDialog, shoppingDialog, importDialog } from '../actions.js';
 
 const DAY = 864e5;
 export const VIEWS = [
@@ -29,10 +29,21 @@ export async function render(root, { query }) {
   const sorts = { recent: 'added_desc', updated: 'updated_desc' };
   let coll = null;
 
-  const drawTabs = () => clear(tabs, VIEWS.map(([k, label, fn]) => {
-    const n = fn ? state.tracks.filter(fn).length : null;
-    return h('button', { type: 'button', 'aria-selected': String(view === k), role: 'tab', onclick: () => { view = k; setQuery({ view: k === 'all' ? '' : k, crate: '' }); drawTabs(); drawBody(); } }, label, n != null ? h('span', { class: 'faint' }, ` ${n}`) : null);
-  }));
+  // Five everyday views as tabs; the rest sit in one "More views" menu.
+  const PRIMARY = ['all', 'wishlist', 'in_library', 'missing', 'duplicates'];
+  const pick = (k) => { view = k; setQuery({ view: k === 'all' ? '' : k, crate: '' }); drawTabs(); drawBody(); };
+  const drawTabs = () => {
+    const count = (fn) => (fn ? state.tracks.filter(fn).length : null);
+    const others = VIEWS.filter(([k]) => !PRIMARY.includes(k));
+    clear(tabs,
+      VIEWS.filter(([k]) => PRIMARY.includes(k)).map(([k, label, fn]) => {
+        const n = count(fn);
+        return h('button', { type: 'button', 'aria-selected': String(view === k), role: 'tab', onclick: () => pick(k) }, k === 'missing' ? 'Needs BPM or key' : label, n != null ? h('span', { class: 'faint' }, ` ${n}`) : null);
+      }),
+      h('select', { 'aria-label': 'More views', class: others.some(([k]) => k === view) ? 'on' : '', onchange: (e) => e.target.value && pick(e.target.value) },
+        h('option', { value: '' }, 'More views…'),
+        others.map(([k, label, fn]) => h('option', { value: k, selected: view === k }, `${label} (${count(fn)})`))));
+  };
   const drawBody = () => {
     if (view === 'duplicates') { coll = null; return duplicates(body, crateFilter); }
     const fn = VIEWS.find(([k]) => k === view)[2];
@@ -49,11 +60,14 @@ export async function render(root, { query }) {
   const exportAll = () => coll?.current() || state.tracks;
   root.append(
     h('div', { class: 'page-head' },
-      h('div', null, h('p', { class: 'eyebrow' }, 'Library'), h('h1', 'Library'), h('p', 'Every saved track, whatever crate it is in. Select tracks for bulk changes and exports.')),
+      h('div', null, h('h1', 'Library'), h('p', 'Every saved track, whatever crate it is in.')),
       h('div', { class: 'row' },
-        btn('Export CSV', () => exportCsv(exportAll(), 'library'), { cls: 'sm', ico: 'download', title: 'Export the tracks shown' }),
-        btn('Export M3U8', () => exportM3uDialog(exportAll(), 'library'), { cls: 'sm', ico: 'download' }),
-        btn('Shopping list', () => shoppingDialog(exportAll()), { cls: 'sm' }))),
+        btn('Import', () => importDialog(), { ico: 'upload', title: 'CSV, rekordbox TXT or rekordbox XML' }),
+        menu('Export', [
+          { label: 'Playlist (M3U8) for rekordbox', ico: 'download', run: () => exportM3uDialog(exportAll(), 'library') },
+          { label: 'Spreadsheet (CSV)', ico: 'download', run: () => exportCsv(exportAll(), 'library') },
+          { label: 'Shopping list', ico: 'copy', run: () => shoppingDialog(exportAll()) },
+        ], { cls: '', ico: 'download' }))),
     tabs, body);
   drawTabs();
   drawBody();

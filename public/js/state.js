@@ -15,6 +15,8 @@ export const state = {
 
 export function subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); }
 function emit(what) { for (const fn of listeners) fn(what); }
+export function notifyStats() { emit('stats'); }
+export async function refreshStats() { const b = await get('/api/bootstrap'); state.stats = b.stats; emit('stats'); return state.stats; }
 
 export async function bootstrap() {
   const b = await get('/api/bootstrap');

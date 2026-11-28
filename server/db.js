@@ -187,6 +187,35 @@ CREATE TABLE IF NOT EXISTS discovery_steps (
   ref TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS discovery_track ON discovery_steps(track_id, position);
+CREATE TABLE IF NOT EXISTS sets (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  notes TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE TABLE IF NOT EXISTS set_tracks (
+  id INTEGER PRIMARY KEY,
+  set_id INTEGER NOT NULL REFERENCES sets(id) ON DELETE CASCADE,
+  track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL,
+  note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS set_tracks_set ON set_tracks(set_id, position);
+CREATE TABLE IF NOT EXISTS dig_items (
+  id INTEGER PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  url TEXT NOT NULL DEFAULT '',
+  context TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','done')),
+  track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE INDEX IF NOT EXISTS dig_user ON dig_items(user_id, status, created_at);
 CREATE TABLE IF NOT EXISTS api_cache (
   key TEXT PRIMARY KEY,
   body TEXT NOT NULL,
@@ -198,7 +227,23 @@ export function openDb(file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
   const db = new DatabaseSync(file);
   db.exec(SCHEMA);
+  migrate(db);
   return db;
+}
+
+// Columns added after the first release. Existing databases get them on start-up.
+const ADDED_COLUMNS = {
+  tracks: [
+    ['availability', "TEXT NOT NULL DEFAULT ''"],
+    ['expected_price', 'REAL'],
+    ['price_currency', "TEXT NOT NULL DEFAULT ''"],
+  ],
+};
+function migrate(db) {
+  for (const [table, cols] of Object.entries(ADDED_COLUMNS)) {
+    const have = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+    for (const [name, def] of cols) if (!have.has(name)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${def}`);
+  }
 }
 
 /** Run fn inside a transaction. */

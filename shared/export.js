@@ -6,7 +6,7 @@ export const CSV_FIELDS = [
   ['artist', 'Artist'], ['title', 'Title'], ['version', 'Remix / version'], ['featured', 'Featured'],
   ['label', 'Label'], ['release', 'Release'], ['year', 'Year'], ['bpm', 'BPM'], ['musical_key', 'Key'],
   ['camelot', 'Camelot'], ['genre', 'Genre'], ['energy', 'Energy'], ['status', 'Status'],
-  ['source', 'Source'], ['store', 'Store'], ['file_path', 'File path'], ['file_format', 'File format'],
+  ['source', 'Source'], ['store', 'Store'], ['availability', 'Availability'], ['expected_price', 'Price'], ['price_currency', 'Currency'], ['file_path', 'File path'], ['file_format', 'File format'],
   ['tags', 'Tags'], ['crates', 'Crates'], ['notes', 'Notes'], ['created_at', 'Date added'],
 ];
 
@@ -73,32 +73,56 @@ export function statusLabel(s) {
   return (STATUSES.find(([k]) => k === s) || [s, s || 'None'])[1];
 }
 
-/** Wishlist grouped by store, with the saved store link or a search link. */
+export const AVAILABILITY = [
+  ['', 'Not checked'], ['free', 'Free download'], ['paid', 'Paid'], ['unavailable', 'Not available to buy'],
+];
+const KIND_ORDER = { free: 0, paid: 1, '': 2, unavailable: 3 };
+const KIND_LABEL = { free: 'Free downloads', paid: 'To buy', '': 'Not checked yet', unavailable: 'Not available to buy' };
+
+/**
+ * Wishlist grouped by availability (free first, then paid) and store,
+ * with the saved store link or a search link and price totals per currency.
+ */
 export function shoppingList(tracks, settings = {}) {
   const groups = new Map();
   for (const t of tracks.filter((x) => x.status === 'wishlist')) {
+    const kind = t.availability || '';
     const store = t.store || 'No store chosen';
-    if (!groups.has(store)) groups.set(store, []);
+    const key = `${kind}|${store}`;
+    if (!groups.has(key)) groups.set(key, { kind, kindLabel: KIND_LABEL[kind] ?? kind, store, items: [], totals: {} });
+    const g = groups.get(key);
     let link = t.store_url || '';
     let linkKind = link ? 'saved' : '';
     if (!link && t.store) {
       const q = searchQuery(t);
-      const found = buildLinks(q, { settings }).flatMap((g) => g.links).find((l) => l.name.toLowerCase() === t.store.toLowerCase() || l.platform === t.store.toLowerCase());
+      const found = buildLinks(q, { settings }).flatMap((x) => x.links).find((l) => l.name.toLowerCase() === t.store.toLowerCase() || l.platform === t.store.toLowerCase());
       if (found) { link = found.href; linkKind = 'search'; }
     }
-    groups.get(store).push({ track: t, link, linkKind });
+    if (kind === 'paid' && t.expected_price != null) {
+      const cur = t.price_currency || '';
+      g.totals[cur] = Math.round(((g.totals[cur] || 0) + Number(t.expected_price)) * 100) / 100;
+    }
+    g.items.push({ track: t, link, linkKind });
   }
-  return [...groups.entries()].sort((a, b) => (a[0] === 'No store chosen') - (b[0] === 'No store chosen') || a[0].localeCompare(b[0]))
-    .map(([store, items]) => ({ store, items }));
+  return [...groups.values()].sort((a, b) => (KIND_ORDER[a.kind] ?? 9) - (KIND_ORDER[b.kind] ?? 9)
+    || (a.store === 'No store chosen') - (b.store === 'No store chosen') || a.store.localeCompare(b.store));
+}
+
+export function formatTotals(totals) {
+  return Object.entries(totals || {}).map(([cur, n]) => `${n.toFixed(2)}${cur ? ` ${cur}` : ''}`).join(' + ');
 }
 
 export function shoppingText(groups) {
   const out = ['y2r Crate Digger — shopping list', ''];
+  let section = null;
   for (const g of groups) {
-    out.push(`## ${g.store} (${g.items.length})`);
+    if (g.kindLabel !== section) { section = g.kindLabel; out.push(`# ${section}`, ''); }
+    const total = formatTotals(g.totals);
+    out.push(`## ${g.store} (${g.items.length})${total ? ` — about ${total}` : ''}`);
     for (const { track: t, link, linkKind } of g.items) {
       const name = [t.artist, t.title + (t.version ? ` (${t.version})` : '')].filter(Boolean).join(' - ');
-      out.push(`- ${name}${t.label ? ` [${t.label}]` : ''}${link ? `\n  ${linkKind === 'search' ? 'Search: ' : ''}${link}` : ''}`);
+      const price = t.expected_price != null ? ` · ${Number(t.expected_price).toFixed(2)}${t.price_currency ? ` ${t.price_currency}` : ''}` : '';
+      out.push(`- ${name}${t.label ? ` [${t.label}]` : ''}${price}${link ? `\n  ${linkKind === 'search' ? 'Search: ' : ''}${link}` : ''}`);
     }
     out.push('');
   }

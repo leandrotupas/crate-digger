@@ -52,6 +52,8 @@ const PATHS = {
   grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
   rows: 'M4 6h16M4 12h16M4 18h16',
   arrow: 'M5 12h14m-5-5 5 5-5 5',
+  chev: 'm6 9 6 6 6-6',
+  filter: 'M4 6h16M7 12h10M10 18h4',
   back: 'M19 12H5m5-5-5 5 5 5',
   user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 9a7 7 0 0 1 14 0',
   link: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
@@ -59,6 +61,9 @@ const PATHS = {
   bolt: 'M13 3 5 13h6l-1 8 8-10h-6l1-8Z',
   merge: 'M7 4v4a4 4 0 0 0 4 4h6m0 0-3-3m3 3-3 3M7 20v-8',
   folder: 'M3 6h6l2 2h10v11H3z',
+  sets: 'M4 18V9M9 18V5M14 18v-7M19 18V8M3 21h18',
+  inbox: 'M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6l2-8Z',
+  scissors: 'M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm0 12a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM8.5 7.5 20 19M8.5 16.5 20 5',
 };
 export function icon(name, cls = '') {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -99,6 +104,40 @@ export function art(url, { size = '', alt = '' } = {}) {
   const img = h('img', { class: ['art', size], src: url, alt, loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
   img.addEventListener('error', () => img.replaceWith(fallback()), { once: true });
   return img;
+}
+
+/**
+ * Compact action menu (a native <details> popover). items: [{ label, run, ico, danger }] or null to skip.
+ * Closes on choose, outside click or Escape.
+ */
+export function menu(label, items, { ico = null, cls = 'sm', align = 'right' } = {}) {
+  const list = items.filter(Boolean);
+  const d = h('details', { class: ['menu', `menu-${align}`] });
+  const sum = h('summary', { class: ['btn', cls], 'aria-haspopup': 'menu' }, ico ? icon(ico) : null, label, icon('chev', 'chev'));
+  const pop = h('div', { class: 'menu-pop', role: 'menu' }, list.map((it) => h('button', {
+    type: 'button', role: 'menuitem', class: it.danger ? 'danger' : '',
+    onclick: () => { d.open = false; it.run(); },
+  }, it.ico ? icon(it.ico) : null, it.label)));
+  d.append(sum, pop);
+  // Outside click and Escape close the menu; listeners live only while it is open.
+  const close = (e) => { if (!d.contains(e.target)) d.open = false; };
+  const esc = (e) => { if (e.key === 'Escape') { e.preventDefault(); d.open = false; sum.focus(); } };
+  d.addEventListener('toggle', () => {
+    if (d.open) {
+      document.addEventListener('pointerdown', close);
+      document.addEventListener('keydown', esc);
+      pop.querySelector('button')?.focus();
+    } else {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('keydown', esc);
+    }
+  });
+  return d;
+}
+
+/** Back link shown above a page title on detail pages. */
+export function crumb(label, href) {
+  return h('a', { href, 'data-link': true, class: 'crumb' }, icon('back'), label);
 }
 
 export function empty(title, text, ...actions) {

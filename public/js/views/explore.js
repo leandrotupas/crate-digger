@@ -12,7 +12,7 @@ const TABS = [['track', 'Track'], ['artist', 'Artist'], ['label', 'Label'], ['ge
 export async function render(root, { params, query }) {
   const kind = TABS.some(([k]) => k === params[0]) ? params[0] : null;
   root.append(
-    h('div', { class: 'page-head' }, h('div', null, h('p', { class: 'eyebrow' }, 'Explore'), h('h1', heading(kind, query)), h('p', 'Branch out from one discovery: artists, remixers, labels, releases and genres.'))),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', heading(kind, query)), kind && (query.get('name') || query.get('title')) ? null : h('p', 'Follow a track to its artist, remixers, label and genre.'))),
     h('nav', { class: 'tabs', 'aria-label': 'Explore by' }, TABS.map(([k, l]) => link(l, `/explore/${k}`, { 'aria-current': k === (kind || 'artist') ? 'page' : null }))),
     trailBar());
   const body = h('div');
@@ -246,7 +246,7 @@ async function trackPage(body, query) {
           t.original_release ? h('p', { class: 'small' }, 'Original release: ', h('strong', t.original_release.title), t.original_release.date ? ` (${t.original_release.date})` : '') : null,
           t.releases?.length ? h('div', { class: 'list scroll-list' }, t.releases.map((r) => h('div', { class: 'list-item' }, art(r.artwork_url, { size: 'sm' }), h('div', { class: 'grow' }, h('div', { class: 't1' }, r.title), h('div', { class: 'small muted' }, [r.type, r.date, r.country, r.labels.map((x) => x.name).join(', ')].filter(Boolean).join(' · '))), extLink(icon('ext'), r.url, { class: 'btn sm ghost icon', 'aria-label': `${r.title} on MusicBrainz` })))) : h('p', { class: 'muted small' }, 'No releases listed.'))),
       h('div', { class: 'stack-lg' },
-        h('section', { class: 'card stack' }, h('h3', 'Record labels'), t.labels?.length ? h('div', { class: 'list' }, t.labels.map((l) => itemLabel(l.name, l.catalog ? `Cat. ${l.catalog}` : 'Other releases on this label →'))) : h('p', { class: 'muted small' }, 'No label found on the original releases.')),
+        h('section', { class: 'card stack' }, h('h3', 'Record labels'), t.labels?.length ? h('div', { class: 'list' }, t.labels.map((l) => itemLabel(l.name, l.catalog ? `Cat. ${l.catalog}` : 'Other releases on this label'))) : h('p', { class: 'muted small' }, 'No label found on the original releases.')),
         h('section', { class: 'card stack' }, h('h3', 'Related tracks'), t.similar_status === 'needs-key' ? needsKey('Last.fm', 'Related tracks') : t.similar?.length ? h('div', { class: 'list scroll-list', style: { 'max-height': '340px' } }, t.similar.map((s) => h('div', { class: 'list-item' }, h('div', { class: 'grow' }, link(h('span', { class: 't1' }, s.title), `/explore/track?${qs({ artist: s.artist, title: s.title })}`), h('div', { class: 'small muted' }, s.artist)), h('span', { class: 'faint small' }, `${Math.round(s.match * 100)}%`)))) : h('p', { class: 'muted small' }, 'Last.fm returned no similar tracks.')),
         t.similar_artists?.length ? h('section', { class: 'card stack' }, h('h3', 'Similar artists'), h('div', { class: 'list' }, t.similar_artists.map((s) => itemArtist(s.name, `${Math.round(s.match * 100)}% match`)))) : null,
         h('section', { class: 'card stack' }, h('h3', 'Find on platforms'), h('div', { class: 'dest-list' }, linkGroups.flatMap((g) => g.links).filter((l, i, arr) => arr.findIndex((x) => x.platform === l.platform) === i).map((l) => extLink([pbadge(l.id), h('span', null, l.name), h('span', { class: 'ext' }, icon('ext'))], l.href, { class: 'dest' })))))));

@@ -108,6 +108,27 @@ export function createApp({ dbFile = process.env.CRATE_DIGGER_DB || join(ROOT, '
   route('PATCH', '/api/tracklists/:id/entries/:eid', ({ user, p, body }) => store.updateEntry(user.id, id(p.id), id(p.eid), body));
   route('POST', '/api/tracklists/:id/entries/delete', ({ user, p, body }) => store.deleteEntries(user.id, id(p.id), body.ids || []));
 
+  // ----- sets -----
+  route('GET', '/api/sets', ({ user }) => store.listSets(user.id));
+  route('POST', '/api/sets', ({ user, body }) => store.createSet(user.id, { name: body.name, notes: body.notes, trackIds: (body.trackIds || []).map(id) }));
+  route('GET', '/api/sets/:id', ({ user, p }) => store.getSet(user.id, id(p.id)));
+  route('PATCH', '/api/sets/:id', ({ user, p, body }) => store.updateSet(user.id, id(p.id), body));
+  route('DELETE', '/api/sets/:id', ({ user, p }) => { store.deleteSet(user.id, id(p.id)); return { ok: true }; });
+  route('POST', '/api/sets/:id/tracks', ({ user, p, body }) => store.addToSet(user.id, id(p.id), ids(body.ids), body.after ? id(body.after) : null));
+  route('POST', '/api/sets/:id/remove', ({ user, p, body }) => store.removeFromSet(user.id, id(p.id), ids(body.entryIds)));
+  route('PUT', '/api/sets/:id/order', ({ user, p, body }) => store.reorderSet(user.id, id(p.id), ids(body.entryIds)));
+  route('PATCH', '/api/sets/:id/entries/:eid', ({ user, p, body }) => store.updateSetEntry(user.id, id(p.id), id(p.eid), body));
+
+  // ----- dig queue -----
+  route('GET', '/api/dig', ({ user }) => store.listDig(user.id));
+  route('POST', '/api/dig', ({ user, body }) => store.addDig(user.id, body.items));
+  route('PATCH', '/api/dig/:id', ({ user, p, body }) => store.updateDig(user.id, id(p.id), body));
+  route('POST', '/api/dig/delete', ({ user, body }) => ({ deleted: store.deleteDig(user.id, ids(body.ids)) }));
+
+  // ----- import & mix to crate -----
+  route('POST', '/api/import', ({ user, body }) => store.importTracks(user.id, body.records, body.options || {}));
+  route('POST', '/api/tracklists/:id/crate', ({ user, p, body }) => store.tracklistToCrate(user.id, id(p.id), body));
+
   // ----- settings & data -----
   route('GET', '/api/settings', ({ user }) => redact(store.getSettings(user.id)));
   route('PATCH', '/api/settings', ({ user, body }) => {

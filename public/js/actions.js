@@ -1,8 +1,11 @@
 // Actions shared by several views: saving tracks, crates, exports.
-import { h, btn, dialog, field, input, select, toast, toastError, icon, notice, trackName, extLink, confirmDialog, art } from './ui.js';
-import { post, patch, del } from './api.js';
-import { state, refreshCrates, refreshTracks, upsertTrack, getTrail } from './state.js';
-import { STATUSES, toCsv, reviewPlaylist, toM3u8, shoppingList, shoppingText } from '/shared/export.js';
+import { h, clear, btn, dialog, field, input, select, toast, toastError, icon, notice, trackName, extLink, confirmDialog, art, pbadge } from './ui.js';
+import { get, post, patch, del } from './api.js';
+import { state, refreshCrates, refreshTracks, upsertTrack, getTrail, notifyStats } from './state.js';
+import { STATUSES, toCsv, reviewPlaylist, toM3u8, shoppingList, shoppingText, formatTotals } from '/shared/export.js';
+import { editQueries, suggestVersionSplit, parseImportText, guessMapping, rowsToTracks, cleanRecord, decodeBytes, IMPORT_FIELDS } from '/shared/dig.js';
+import { buildLinks, platformName } from '/shared/platforms.js';
+import { describeUrl } from '/shared/normalize.js';
 import { formatKey } from '/shared/camelot.js';
 
 export const statusOptions = STATUSES;
@@ -309,18 +312,203 @@ export function exportM3uDialog(tracks, name = 'playlist') {
 export function shoppingDialog(tracks) {
   const groups = shoppingList(tracks, state.settings);
   const total = groups.reduce((n, g) => n + g.items.length, 0);
+  const body = [];
+  let section = null;
+  for (const g of groups) {
+    if (g.kindLabel !== section) { section = g.kindLabel; body.push(h('h2', { style: { 'margin-top': body.length ? '10px' : '0' } }, section)); }
+    const tot = formatTotals(g.totals);
+    body.push(h('section', { class: 'stack', style: { gap: '6px' } },
+      h('h3', `${g.store} · ${g.items.length}`, tot ? h('span', { class: 'muted' }, ` · about ${tot}`) : null),
+      h('ul', { class: 'plain stack', style: { gap: '4px' } }, g.items.map((it) => h('li', { class: 'row between' },
+        h('span', { class: 'grow' }, trackName(it.track), it.track.label ? h('span', { class: 'faint' }, ` · ${it.track.label}`) : null,
+          it.track.expected_price != null ? h('span', { class: 'num muted' }, ` · ${Number(it.track.expected_price).toFixed(2)}${it.track.price_currency ? ` ${it.track.price_currency}` : ''}`) : null),
+        it.link ? extLink(h('span', { class: 'row' }, it.linkKind === 'search' ? 'Search' : 'Open', icon('ext')), it.link, { class: 'btn sm' }) : h('span', { class: 'faint small' }, 'No link'))))));
+  }
   const d = dialog({
     title: 'Shopping list',
     wide: true,
-    body: total ? groups.map((g) => h('section', { class: 'stack', style: { gap: '6px' } },
-      h('h3', `${g.store} · ${g.items.length}`),
-      h('ul', { class: 'plain stack', style: { gap: '4px' } }, g.items.map((it) => h('li', { class: 'row between' },
-        h('span', { class: 'grow' }, trackName(it.track), it.track.label ? h('span', { class: 'faint' }, ` · ${it.track.label}`) : null),
-        it.link ? extLink(h('span', { class: 'row' }, it.linkKind === 'search' ? 'Search' : 'Open', icon('ext')), it.link, { class: 'btn sm' }) : h('span', { class: 'faint small' }, 'No link')))))) : [h('p', { class: 'muted' }, 'No wishlist tracks in this selection.')],
+    body: total ? [h('p', { class: 'faint small' }, 'Mark tracks as free or paid, with a price, on each track page or with the bulk “Availability” action.'), ...body] : [h('p', { class: 'muted' }, 'No wishlist tracks in this selection.')],
     actions: [
       btn('Close', () => d.close(), { cls: 'ghost' }),
       btn('Copy as text', () => navigator.clipboard.writeText(shoppingText(groups)).then(() => toast('Copied'), () => toast('Copy failed', { kind: 'bad' })), { ico: 'copy', disabled: !total }),
       btn('Download', () => saveFile(`shopping-list-${stamp()}.txt`, shoppingText(groups), 'text/plain;charset=utf-8'), { cls: 'primary', ico: 'download', disabled: !total }),
     ],
+  });
+}
+
+// ---------- find the edit ----------
+/**
+ * Search for an edit or bootleg (usually only on SoundCloud) and remember the link you find.
+ * track: saved track (has id) or plain fields. onSaved(track) is called after saving.
+ */
+export function findEditDialog(track, { onSaved, discovery } = {}) {
+  const queries = editQueries(track);
+  const ids = ['soundcloud', 'youtube', 'bandcamp', 'mixcloud'];
+  const links = (q) => buildLinks(q, { settings: { ...state.settings, disabledPlatforms: [] } }).flatMap((g) => g.links).filter((l) => ids.includes(l.id))
+    .sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+  const url = input({ type: 'url', placeholder: 'https://soundcloud.com/…', 'aria-label': 'Link you found' });
+  const free = h('input', { type: 'checkbox' });
+  const err = h('p', { class: 'error-text', role: 'alert' });
+  const d = dialog({
+    title: 'Find the edit',
+    wide: true,
+    body: [
+      h('p', { class: 'muted' }, 'Edits, bootlegs and mashups are usually only on SoundCloud or YouTube. Search with the exact remixer and title, then paste the link you find so it is remembered.'),
+      ...queries.map((q, i) => h('div', { class: 'stack', style: { gap: '6px' } },
+        h('span', { class: 'small faint' }, i === 0 ? 'Exact' : i === 1 ? 'Without the artist (uploads are often under the remixer)' : 'By remixer'),
+        h('div', { class: 'row' }, h('code', { class: 'chip solid' }, q), links(q).map((l) => extLink([pbadge(l.id), ' ', l.name, ' ', icon('ext')], l.href, { class: 'btn sm', 'aria-label': `Search ${l.name} for ${q} (new tab)` }))))),
+      field('Link you found', url, 'Saved as the track’s source and store link. Only http(s) links are accepted.'),
+      h('label', { class: 'check small' }, free, 'It’s a free download'),
+      err,
+    ],
+    actions: [btn('Close', () => d.close(), { cls: 'ghost' }), btn('Save link', async () => {
+      const u = url.value.trim();
+      if (!/^https?:\/\/\S+$/i.test(u)) { err.textContent = 'Paste a full link starting with https://'; return url.focus(); }
+      const info = describeUrl(u);
+      const platform = info?.platform && info.platform !== 'web' ? info.platform : 'web';
+      const name = platform === 'web' ? 'Web' : platformName(platform);
+      try {
+        let saved;
+        const patchBody = { source_url: u, source: name, source_confirmed: true, store: name, store_url: u, ...(free.checked ? { availability: 'free' } : {}) };
+        if (track.id) {
+          await post(`/api/tracks/${track.id}/sources`, { platform, url: u, kind: 'discovered' });
+          saved = await patch(`/api/tracks/${track.id}`, patchBody);
+        } else {
+          const r = await post('/api/tracks', { track: { ...track, ...patchBody }, discovery: discovery || getTrail(), sources: [{ platform, url: u, kind: 'discovered' }] });
+          saved = r.track;
+        }
+        upsertTrack(saved);
+        toast(`Link saved to “${saved.title}”`);
+        d.close();
+        onSaved?.(saved);
+      } catch (e) { err.textContent = e.message; }
+    }, { cls: 'primary', ico: 'link' })],
+  });
+}
+
+/** Clickable "split into title + version" suggestions, or null when none apply. */
+export function splitChips(track, apply) {
+  const opts = suggestVersionSplit(track);
+  if (!opts.length) return null;
+  return h('div', { class: 'split-chips' }, h('span', { class: 'faint' }, 'Split version?'),
+    opts.map((o) => h('button', { type: 'button', class: 'chip', title: `Title “${o.title}”, version “${o.version}”`, onclick: () => apply(o) }, `${o.title} · `, h('strong', o.version))));
+}
+
+// ---------- dig queue quick add ----------
+export function quickDigDialog() {
+  const ta = h('textarea', { rows: 5, placeholder: 'One per line: a link, a half-remembered title, “that tune at 32:10 in …”', 'aria-label': 'Things to dig' });
+  const ctx = input({ placeholder: 'Where you heard it (optional)', 'aria-label': 'Context' });
+  const d = dialog({
+    title: 'Add to dig queue',
+    body: [ta, ctx, h('p', { class: 'faint small' }, 'Each line becomes an item. Links are kept as links.')],
+    actions: [btn('Cancel', () => d.close(), { cls: 'ghost' }), btn('Add', async () => {
+      const items = ta.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => {
+        const m = l.match(/https?:\/\/\S+/);
+        return { text: m ? (l.replace(m[0], '').trim() || m[0]) : l, url: m ? m[0] : '', context: ctx.value };
+      });
+      if (!items.length) return ta.focus();
+      try { const r = await post('/api/dig', { items }); state.stats.dig_open = (state.stats.dig_open || 0) + r.added; notifyStats(); toast(`Added ${r.added} to the dig queue`); d.close(); } catch (e) { toastError(e); }
+    }, { cls: 'primary', ico: 'plus' })],
+  });
+}
+
+// ---------- sets ----------
+export function addToSetDialog(ids) {
+  return new Promise(async (resolve) => {
+    let sets = [];
+    try { sets = await get('/api/sets'); } catch (e) { toastError(e); return resolve(null); }
+    let done = null;
+    const choice = select([['', 'New set…'], ...sets.map((x) => [x.id, `${x.name} (${x.track_count})`])], sets[0]?.id || '', { 'aria-label': 'Set' });
+    const name = input({ placeholder: 'New set name', value: '' });
+    const sync = () => name.classList.toggle('hidden', !!choice.value);
+    choice.addEventListener('change', sync); sync();
+    const d = dialog({
+      title: `Add ${ids.length} track${ids.length > 1 ? 's' : ''} to a set`,
+      body: [field('Set', choice), name, h('p', { class: 'faint small' }, 'Tracks are added at the end, in the order shown. Reorder them in the set.')],
+      actions: [btn('Cancel', () => d.close(), { cls: 'ghost' }), btn('Add', async () => {
+        try {
+          if (choice.value) done = await post(`/api/sets/${choice.value}/tracks`, { ids });
+          else { if (!name.value.trim()) return name.focus(); done = await post('/api/sets', { name: name.value, trackIds: ids }); }
+          toast(`Added to ${done.name}`, { action: { label: 'Open', run: () => import('./router.js').then((m) => m.navigate(`/sets/${done.id}`)) } });
+          d.close();
+        } catch (e) { toastError(e); }
+      }, { cls: 'primary' })],
+      onClose: () => resolve(done),
+    });
+  });
+}
+
+// ---------- import ----------
+export function importDialog({ onDone } = {}) {
+  const file = h('input', { type: 'file', accept: '.csv,.txt,.tsv,.xml,text/csv,text/plain,text/xml,application/xml' });
+  const body = h('div', { class: 'stack' });
+  const status = select([['in_library', 'In Library'], ['downloaded', 'Downloaded'], ['purchased', 'Purchased'], ['wishlist', 'Wishlist']], 'in_library');
+  const mode = select([['both', 'Add new tracks and fill in matching ones'], ['update', 'Only fill in tracks already saved (BPM, key, file path…)'], ['add', 'Only add new tracks']], 'both');
+  const overwrite = h('input', { type: 'checkbox' });
+  const crate = select([['', 'No crate'], ...state.crates.map((c) => [c.id, c.name])], '');
+  let records = null;
+  const go = btn('Import', run, { cls: 'primary', ico: 'upload', disabled: true });
+
+  file.addEventListener('change', async () => {
+    const f = file.files[0];
+    if (!f) return;
+    if (f.size > 50_000_000) return toast('That file is too large (50 MB max).', { kind: 'bad' });
+    const parsed = parseImportText(decodeBytes(new Uint8Array(await f.arrayBuffer())));
+    if (parsed.format === 'rekordbox-xml') {
+      records = parsed.records.map(cleanRecord).filter((r) => r.title);
+      clear(body, notice(`rekordbox collection: ${records.length} tracks with title, artist, BPM, key, rating and file location.`, 'good', 'check'), preview(records));
+      go.disabled = !records.length;
+      return;
+    }
+    if (!parsed.headers.length) { clear(body, notice('No rows found in that file.', 'bad')); return; }
+    const mapping = guessMapping(parsed.headers);
+    const selects = IMPORT_FIELDS.map(([f2, label]) => {
+      const s2 = select([['', '—'], ...parsed.headers.map((hd, i) => [i, hd || `Column ${i + 1}`])], mapping[f2] ?? '', { 'aria-label': `Column for ${label}` });
+      s2.addEventListener('change', () => { if (s2.value === '') delete mapping[f2]; else mapping[f2] = Number(s2.value); remap(); });
+      return field(label, s2);
+    });
+    const prev = h('div');
+    const remap = () => {
+      const r = rowsToTracks(parsed.rows, mapping);
+      records = r.tracks;
+      go.disabled = !records.length;
+      clear(prev, h('p', { class: 'small muted' }, `${records.length} tracks ready${r.skipped.length ? `, ${r.skipped.length} rows without a title skipped` : ''}. Values that cannot be read (for example a BPM of 0) are left empty.`), preview(records));
+    };
+    clear(body,
+      notice(parsed.format === 'rekordbox-txt' ? 'rekordbox playlist export recognised.' : `${parsed.format.toUpperCase()} with ${parsed.rows.length} rows. Check which column goes where.`, 'good', 'check'),
+      h('details', { open: parsed.format !== 'rekordbox-txt' }, h('summary', 'Columns'), h('div', { class: 'map-grid', style: { 'margin-top': '10px' } }, selects)),
+      prev);
+    remap();
+  });
+
+  function preview(list) {
+    return h('div', { class: 'table-wrap' }, h('table', { class: 'tracks' },
+      h('thead', null, h('tr', null, ['Artist', 'Title', 'Version', 'BPM', 'Key', 'File'].map((x) => h('th', x)))),
+      h('tbody', null, list.slice(0, 8).map((r) => h('tr', null, h('td', r.artist || '—'), h('td', r.title), h('td', r.version || ''), h('td', { class: 'num' }, r.bpm ?? ''), h('td', r.musical_key || ''), h('td', { class: 'raw' }, r.file_path || ''))))),
+      list.length > 8 ? h('p', { class: 'faint small', style: { padding: '6px 10px' } }, `…and ${list.length - 8} more`) : null);
+  }
+
+  async function run() {
+    go.disabled = true;
+    try {
+      const r = await post('/api/import', { records, options: { mode: mode.value, overwrite: overwrite.checked, status: status.value, crateId: crate.value ? Number(crate.value) : null, source: file.files[0]?.name ? `Import: ${file.files[0].name}` : 'Import' } });
+      await Promise.all([refreshTracks(), refreshCrates()]);
+      toast(`${r.created} added, ${r.updated} updated, ${r.unchanged} unchanged${r.skipped ? `, ${r.skipped} skipped` : ''}${r.errors.length ? `, ${r.errors.length} failed` : ''}`, { kind: r.errors.length ? 'bad' : 'good', timeout: 8000 });
+      if (r.errors.length) console.warn('Import errors', r.errors);
+      d.close();
+      onDone?.(r);
+    } catch (e) { toastError(e); go.disabled = false; }
+  }
+
+  const d = dialog({
+    title: 'Import tracks',
+    wide: true,
+    body: [
+      h('p', { class: 'muted' }, 'CSV or spreadsheet exports, rekordbox playlist TXT (File → Export a playlist to a file), or a rekordbox collection XML (File → Export Collection in xml format). Matching tracks are found by artist, title and version, or by file path.'),
+      file, body,
+      h('div', { class: 'grid-2' }, field('What to do', mode), field('Status for new tracks', status)),
+      h('div', { class: 'grid-2' }, field('Also add to crate', crate), h('label', { class: 'check small', style: { 'align-self': 'end', 'padding-bottom': '10px' } }, overwrite, 'Overwrite values I already entered')),
+    ],
+    actions: [btn('Cancel', () => d.close(), { cls: 'ghost' }), go],
   });
 }

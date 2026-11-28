@@ -1,11 +1,13 @@
-import { h, clear, btn, icon, link, extLink, field, input, notice, toast, toastError, confirmDialog, dialog, empty, art, fmtDate, copyText, skeleton, select, trackName } from '../ui.js';
+import { h, clear, btn, icon, link, extLink, field, input, notice, toast, toastError, confirmDialog, dialog, empty, art, fmtDate, copyText, skeleton, select, trackName, crumb, menu } from '../ui.js';
 import { get, post, patch, del, qs } from '../api.js';
 import { state, refreshCrates, refreshTracks, startTrail } from '../state.js';
 import { navigate } from '../router.js';
 import { parseTracklist, findDuplicates, formatTracklist, csvToLines } from '/shared/tracklist.js';
 import { searchQuery, describeUrl, dedupeKey } from '/shared/normalize.js';
 import { buildLinks, platformName } from '/shared/platforms.js';
-import { saveTrackDialog, pickCratesDialog, saveFile } from '../actions.js';
+import { saveTrackDialog, pickCratesDialog, saveFile, findEditDialog, splitChips } from '../actions.js';
+import { isEditLike } from '/shared/dig.js';
+import { refreshCrates as reloadCrates, refreshStats } from '../state.js';
 import { toCsv } from '/shared/export.js';
 import { destinations } from './discover.js';
 
@@ -17,7 +19,7 @@ export async function render(root, { params }) {
 
 async function renderIndex(root) {
   root.append(h('div', { class: 'page-head' },
-    h('div', null, h('p', { class: 'eyebrow' }, 'Tracklists'), h('h1', 'Mix tracklists'), h('p', 'Paste a YouTube description, a 1001Tracklists copy or any timestamped list. Every line is parsed into tracks you can search and save.')),
+    h('div', null, h('h1', 'Tracklists'), h('p', 'Paste a mix tracklist to search, save and crate every track in it.')),
     link(h('span', { class: 'row' }, icon('plus'), 'New tracklist'), '/tracklists/new', { class: 'btn primary' })));
   const body = h('div', null, skeleton(3));
   root.append(body);
@@ -81,7 +83,7 @@ function renderNew(root) {
     out.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
   };
   root.append(
-    h('div', { class: 'page-head' }, h('div', null, h('p', { class: 'eyebrow' }, link('Tracklists', '/tracklists')), h('h1', 'Parse a tracklist'), h('p', 'Timestamps, numbering, versions, “w/” combos, “/” mashups and unknown IDs are recognised. Non-track text is set aside, and your original text is always kept.'))),
+    h('div', { class: 'page-head' }, h('div', null, crumb('Tracklists', '/tracklists'), h('h1', 'Parse a tracklist'), h('p', 'Timestamps, versions, “w/” combos and unknown IDs are recognised. Your original text is kept.'))),
     h('div', { class: 'card stack' },
       h('div', { class: 'grid-2' }, field('Title', title), field('Mix URL', url)),
       urlNote,
@@ -97,7 +99,7 @@ function renderNew(root) {
 async function renderTracklist(root, id) {
   const tl = await get(`/api/tracklists/${id}`);
   const ignored = parseTracklist(tl.original_text).ignored;
-  root.append(h('div', { class: 'page-head' }, h('div', null, h('p', { class: 'eyebrow' }, link('Tracklists', '/tracklists')))));
+  root.append(crumb('Tracklists', '/tracklists'));
   const out = h('div');
   root.append(out);
   showResults(out, { ...tl, ignored });
@@ -138,22 +140,25 @@ function showResults(out, tl) {
   function drawHead() {
     const unknown = tl.entries.filter((e) => e.status === 'unknown').length;
     const dupes = findDuplicates(tl.entries).length;
-    clear(head, h('div', { class: 'card stack', style: { 'margin-bottom': '16px' } },
-      h('div', { class: 'row between' },
-        h('div', { class: 'grow stack', style: { gap: '4px' } }, h('label', { class: 'sr', for: 'tl-title' }, 'Title'), Object.assign(titleInput, { id: 'tl-title' }),
-          h('p', { class: 'muted small' }, `${tl.entries.length} tracks · ${unknown} unknown · ${tl.ignored?.length || 0} non-track lines set aside${dupes ? ` · ${dupes} duplicate${dupes > 1 ? 's' : ''}` : ''}`,
-            tl.source_url ? [' · ', extLink('mix source', tl.source_url)] : '', saved() ? '' : ' · not saved yet')),
-        h('div', { class: 'row' },
-          saved() ? null : btn('Save as collection', saveCollection, { cls: 'primary', ico: 'check' }),
-          saved() ? btn('Delete', removeTracklist, { cls: 'ghost danger sm', ico: 'trash' }) : null)),
+    const meta = [`${tl.entries.length} tracks`, unknown ? `${unknown} unknown` : null, dupes ? `${dupes} repeated` : null, tl.ignored?.length ? `${tl.ignored.length} other lines set aside` : null, saved() ? null : 'not saved yet'].filter(Boolean).join(', ');
+    clear(head, h('div', { class: 'tl-head' },
+      h('div', null, h('label', { class: 'sr', for: 'tl-title' }, 'Title'), Object.assign(titleInput, { id: 'tl-title' }),
+        h('p', { class: 'muted small' }, meta, tl.source_url ? [' · ', extLink('mix source', tl.source_url)] : null)),
       h('div', { class: 'row' },
-        btn('Search all tracks', searchAll, { cls: 'sm', ico: 'search', title: 'Look up each identified track on Apple Music' }),
-        btn('Add identified to crate', () => addEntries(known()), { cls: 'sm', ico: 'plus', disabled: !known().length }),
-        btn('Copy cleaned list', () => copyText(formatTracklist(tl.entries)), { cls: 'sm', ico: 'copy' }),
-        btn('Export TXT', () => saveFile(`${slug(tl.title)}.txt`, `${tl.title}\n\n${formatTracklist(tl.entries)}\n`, 'text/plain;charset=utf-8'), { cls: 'sm', ico: 'download' }),
-        btn('Export CSV', () => saveFile(`${slug(tl.title)}.csv`, toCsv(tl.entries.map((e) => ({ ...e, source: tl.title, notes: e.timestamp ? `At ${e.timestamp}` : '', status: e.status }))), 'text/csv;charset=utf-8'), { cls: 'sm', ico: 'download' }),
-        dupes ? btn(`Remove ${dupes} duplicate${dupes > 1 ? 's' : ''}`, removeDupes, { cls: 'sm' }) : null,
-        btn(showOriginal ? 'Hide original' : 'Show original text', () => { showOriginal = !showOriginal; drawHead(); drawOrig(); }, { cls: 'sm ghost' }))));
+        btn('Make crate from this mix', makeCrate, { cls: 'primary', ico: 'crates', title: 'Save identified tracks into a new crate; unknown IDs go to the dig queue' }),
+        btn('Find on Apple Music', searchAll, { ico: 'search', title: 'Look up each identified track' }),
+        saved() ? null : btn('Save tracklist', saveCollection, { ico: 'check' }),
+        menu('Export', [
+          { label: 'Copy cleaned tracklist', ico: 'copy', run: () => copyText(formatTracklist(tl.entries)) },
+          { label: 'Download as text', ico: 'download', run: () => saveFile(`${slug(tl.title)}.txt`, `${tl.title}\n\n${formatTracklist(tl.entries)}\n`, 'text/plain;charset=utf-8') },
+          { label: 'Download as CSV', ico: 'download', run: () => saveFile(`${slug(tl.title)}.csv`, toCsv(tl.entries.map((e) => ({ ...e, source: tl.title, notes: e.timestamp ? `At ${e.timestamp}` : '', status: e.status }))), 'text/csv;charset=utf-8') },
+        ], { cls: '', ico: 'download' }),
+        menu('More', [
+          known().length ? { label: 'Add identified tracks to a crate…', ico: 'plus', run: () => addEntries(known()) } : null,
+          dupes ? { label: `Remove ${dupes} repeated track${dupes > 1 ? 's' : ''}`, ico: 'merge', run: removeDupes } : null,
+          { label: showOriginal ? 'Hide original text' : 'Show original text', ico: 'tracklists', run: () => { showOriginal = !showOriginal; drawHead(); drawOrig(); } },
+          saved() ? { label: 'Delete tracklist', ico: 'trash', danger: true, run: removeTracklist } : null,
+        ], { cls: 'ghost' }))));
   }
 
   function drawBulk() {
@@ -208,11 +213,16 @@ function showResults(out, tl) {
             m && m !== 'loading' && m !== 'none' ? h('div', { class: 'row small', style: { 'margin-top': '4px' } }, art(m.artwork_url, { size: 'sm' }), h('span', { class: 'muted' }, 'Apple Music: ', m.release, m.year ? ` (${m.year})` : ''), extLink('open', m.url)) : null,
             m === 'none' ? h('div', { class: 'faint small' }, 'No Apple Music match') : null,
             m === 'loading' ? h('span', { class: 'spinner', 'aria-label': 'Searching' }) : null,
+            e.status !== 'unknown' ? splitChips(e, (o) => persistEntry(e, { title: o.title, version: o.version }).then(() => { toast(`Split into “${o.title}” + “${o.version}”`); draw(); }).catch(toastError)) : null,
             e.edited ? h('div', { class: 'raw', title: 'Original line' }, `Original: ${e.raw_line || e.raw}`) : null),
           h('td', { class: 'hide-sm muted small' }, e.version || '—'),
           h('td', null, statusFor(e, lib)),
           h('td', null, h('div', { class: 'row', style: { gap: '4px', 'flex-wrap': 'nowrap' } },
             btn('', () => searchEntry(e), { cls: 'sm icon ghost', ico: 'search', title: 'Search platforms', disabled: e.status === 'unknown' && !e.artist }),
+            isEditLike(e) && e.status !== 'unknown' ? btn('', () => findEditDialog({ artist: e.artist, title: e.title, version: e.version, featured: e.featured, source: `Tracklist: ${tl.title}`, notes: e.timestamp ? `Heard at ${e.timestamp} in “${tl.title}”.` : '' }, {
+              discovery: trailFor(e),
+              onSaved: async (t) => { if (saved() && typeof e.id === 'number') await persistEntry(e, { track_id: t.id }); else e.track_id = t.id; draw(); },
+            }), { cls: 'sm icon ghost', ico: 'link', title: 'Find the edit (SoundCloud, YouTube…)' }) : null,
             btn('', () => editEntry(e), { cls: 'sm icon ghost', ico: 'edit', title: 'Edit entry' }),
             btn('', () => saveEntry(e, m && m !== 'loading' && m !== 'none' ? m : null), { cls: 'sm icon', ico: 'plus', title: 'Save to library or crate', disabled: !e.title || /^id$/i.test(e.title) }))));
         return [row];
@@ -331,6 +341,25 @@ function showResults(out, tl) {
     const d = findDuplicates(tl.entries);
     if (!await confirmDialog({ title: `Remove ${d.length} duplicate${d.length > 1 ? 's' : ''}?`, text: 'Later repeats of the same artist, title and version are removed. The first play is kept.', confirm: 'Remove duplicates', danger: false })) return;
     await removeEntries(d);
+  }
+
+  async function makeCrate() {
+    try {
+      if (!saved()) {
+        const r0 = await post('/api/tracklists', { title: titleInput.value.trim() || tl.title, source_url: tl.source_url, original_text: tl.original_text, entries: tl.entries.map((e) => ({ ...e, raw: e.raw_line || e.raw, line: e.line_no || e.line })) });
+        tl.id = r0.id;
+        tl.entries = r0.entries;
+        history.replaceState({}, '', `/tracklists/${r0.id}`);
+      }
+      const r = await post(`/api/tracklists/${tl.id}/crate`, { name: titleInput.value.trim() || tl.title });
+      const fresh = await get(`/api/tracklists/${tl.id}`);
+      tl.entries = fresh.entries;
+      await Promise.all([reloadCrates(), refreshTracks(), refreshStats()]);
+      toast(`Crate “${r.crate.name}”: ${r.created} new, ${r.existing} already saved${r.queued ? `. ${r.queued} unknown ID${r.queued > 1 ? 's' : ''} added to the dig queue` : ''}.`, {
+        timeout: 8000, action: { label: 'Open crate', run: () => navigate(`/crates/${r.crate.id}`) },
+      });
+      draw();
+    } catch (err) { toastError(err); }
   }
 
   async function saveCollection() {

@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning server/index.js",
     "dev": "node --disable-warning=ExperimentalWarning --watch server/index.js",
+    "companion": "node --disable-warning=ExperimentalWarning companion/index.js",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js"
   }
 }

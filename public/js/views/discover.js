@@ -4,7 +4,8 @@ import { state, startTrail, getTrail } from '../state.js';
 import { navigate, setQuery } from '../router.js';
 import { detectInput, parseTrackLine, searchQuery, normKey, formatTrack } from '/shared/normalize.js';
 import { buildLinks, platformName, isEnabled, PLATFORMS } from '/shared/platforms.js';
-import { saveTrackDialog } from '../actions.js';
+import { saveTrackDialog, findEditDialog, splitChips } from '../actions.js';
+import { isEditLike } from '/shared/dig.js';
 
 const EXAMPLES = [
   "DJ Heartstring - Don't Stop",
@@ -59,17 +60,16 @@ export async function render(root, { query }) {
   }
 
   root.append(
-    h('div', { class: 'page-head' }, h('div', null, h('p', { class: 'eyebrow' }, 'Discover'), h('h1', 'Start with a track'), h('p', 'Paste anything. Messy titles are cleaned, links are recognised, and you get every useful place to find the music.'))),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', 'Start with a track'), h('p', 'Paste a title, a link or a whole tracklist.'))),
     h('div', { class: 'card hero-search' },
       ta,
-      h('div', { class: 'row between' }, detect, h('div', { class: 'row' }, btn('Search', go, { cls: 'primary', ico: 'search' }))),
-      h('div', { class: 'examples', 'aria-label': 'Examples' }, h('span', { class: 'faint small' }, 'Try:'),
-        EXAMPLES.map((ex) => h('button', { type: 'button', class: 'chip', onclick: () => { ta.value = ex; grow(); describe(); go(); } }, ex.length > 46 ? `${ex.slice(0, 44)}…` : ex)))),
+      h('div', { class: 'row between' }, detect, h('div', { class: 'row' }, btn('Search', go, { cls: 'primary', ico: 'search' })))),
     out);
 
   describe();
   requestAnimationFrame(grow);
-  if (initial) run(initial); else { ta.focus(); renderIntro(out); }
+  const tryExample = (ex) => { ta.value = ex; grow(); describe(); go(); };
+  if (initial) run(initial); else { ta.focus(); renderIntro(out, tryExample); }
 
   async function run(text) {
     const d = detectInput(text);
@@ -82,14 +82,16 @@ export async function render(root, { query }) {
   }
 }
 
-function renderIntro(out) {
+function renderIntro(out, tryExample) {
   const s = state.stats;
-  clear(out, h('div', { class: 'grid-3' },
-    h('div', { class: 'card stack' }, h('h3', 'Paste a mix tracklist'), h('p', { class: 'muted small' }, 'Timestamps, numbering, “w/” and “ID – ID” lines are understood. The original text is kept.'), link('Open Tracklists', '/tracklists/new', { class: 'btn sm' })),
-    h('div', { class: 'card stack' }, h('h3', 'Follow the thread'), h('p', { class: 'muted small' }, 'From a track to its artist, label, remixers and genre, with a trail of how you got there.'), link('Explore', '/explore', { class: 'btn sm' })),
-    h('div', { class: 'card stack' }, h('h3', s.tracks ? `${s.tracks} saved track${s.tracks === 1 ? '' : 's'}` : 'Your library is empty'),
-      h('p', { class: 'muted small' }, s.tracks ? `${s.wishlist} on the wishlist, ${s.in_library} in your DJ library.` : 'Save tracks to crates as you dig. Load sample content from Settings to look around first.'),
-      link(s.tracks ? 'Open Library' : 'Settings → Data', s.tracks ? '/library' : '/settings#data', { class: 'btn sm' }))));
+  clear(out, h('div', { class: 'stack' },
+    h('div', { class: 'examples', 'aria-label': 'Examples' }, h('span', { class: 'faint small' }, 'Try'),
+      EXAMPLES.map((ex) => h('button', { type: 'button', class: 'chip', onclick: () => tryExample(ex) }, ex.length > 46 ? `${ex.slice(0, 44)}…` : ex))),
+    h('div', { class: 'inline-links' },
+      link([icon('tracklists'), 'Paste a mix tracklist'], '/tracklists/new'),
+      link([icon('explore'), 'Explore an artist or label'], '/explore'),
+      s.tracks ? link([icon('library'), `${s.tracks} saved track${s.tracks === 1 ? '' : 's'}`], '/library') : link([icon('settings'), 'Load sample content'], '/settings#data'),
+      s.dig_open ? link([icon('inbox'), `${s.dig_open} to dig`], '/inbox') : null)));
 }
 
 // ---------------------------------------------------------------------------
@@ -104,18 +106,22 @@ function showTrack(out, initial, { removed = [], raw = '', kind = 'track', fromU
   const dests = h('div');
   const results = h('div', { class: 'results' });
   const exploreRow = h('div', { class: 'row' });
+  const splitBox = h('div');
   const current = () => ({ artist: f.artist.value.trim(), title: f.title.value.trim(), version: f.version.value.trim(), featured: t.featured || [], label: t.label || '' });
 
   const refreshLinks = () => {
     const c = current();
     const q = searchQuery(c) || raw;
     clear(dests, destinations(q, c));
+    clear(splitBox, splitChips(c, (o) => { f.title.value = o.title; f.version.value = o.version; refreshLinks(); }));
     clear(exploreRow,
-      c.artist ? link(h('span', { class: 'row' }, icon('explore'), `Artist: ${c.artist}`), `/explore/artist?${qs({ name: c.artist })}`, { class: 'btn sm' }) : null,
-      c.title && c.artist ? link(h('span', { class: 'row' }, icon('explore'), 'Explore this track'), `/explore/track?${qs({ artist: c.artist, title: c.title })}`, { class: 'btn sm' }) : null,
-      !c.artist && c.title ? link(h('span', { class: 'row' }, icon('explore'), `Artist: ${c.title}`), `/explore/artist?${qs({ name: c.title })}`, { class: 'btn sm' }) : null,
-      !c.artist && c.title ? link(h('span', { class: 'row' }, icon('explore'), `Label: ${c.title}`), `/explore/label?${qs({ name: c.title })}`, { class: 'btn sm' }) : null,
-      t.label ? link(h('span', { class: 'row' }, icon('explore'), `Label: ${t.label}`), `/explore/label?${qs({ name: t.label })}`, { class: 'btn sm' }) : null);
+      isEditLike(c) && c.title ? btn('Find the edit', () => findEditDialog({ ...c, source: fromUrl ? platformName(fromUrl.platform) : 'Discover' }), { cls: 'sm', ico: 'link' }) : null,
+      h('div', { class: 'inline-links' },
+        c.artist ? link([icon('explore'), c.artist], `/explore/artist?${qs({ name: c.artist })}`) : null,
+        c.title && c.artist ? link([icon('explore'), 'This track'], `/explore/track?${qs({ artist: c.artist, title: c.title })}`) : null,
+        !c.artist && c.title ? link([icon('explore'), `Artist “${c.title}”`], `/explore/artist?${qs({ name: c.title })}`) : null,
+        !c.artist && c.title ? link([icon('explore'), `Label “${c.title}”`], `/explore/label?${qs({ name: c.title })}`) : null,
+        t.label ? link([icon('explore'), t.label], `/explore/label?${qs({ name: t.label })}`) : null));
   };
   const searchAgain = () => runSearches(results, current(), raw);
   Object.values(f).forEach((el) => {
@@ -131,14 +137,15 @@ function showTrack(out, initial, { removed = [], raw = '', kind = 'track', fromU
   out.append(
     h('section', { class: 'card cleaner', 'aria-labelledby': 'clean-h' },
       h('div', { class: 'card-head' }, h('div', null, h('h2', { id: 'clean-h' }, kind === 'query' ? 'Search' : 'Cleaned track'),
-        h('p', null, kind === 'query' ? 'No artist–title separator found, so this searches as typed. Add an artist if you know it.' : 'Edit anything that looks wrong. Version and remix details are kept.')),
-        h('div', { class: 'row' }, btn('Copy', () => copyText(formatTrack(current())), { cls: 'sm ghost', ico: 'copy' }), btn('Save to library', saveManual, { cls: 'sm', ico: 'plus' }))),
+        kind === 'query' ? h('p', null, 'Searching as typed. Add an artist if you know it.') : null),
+        h('div', { class: 'row' }, btn('', () => copyText(formatTrack(current())), { cls: 'sm ghost icon', ico: 'copy', title: 'Copy as “Artist - Title (Version)”' }), btn('Save to library', saveManual, { cls: 'sm', ico: 'plus' }))),
       h('div', { class: 'fields' }, field('Artist', f.artist), field('Title', f.title), field('Version / remix', f.version)),
+      splitBox,
       removed.length ? h('div', { class: 'removed' }, h('span', null, 'Removed:'), removed.map((r) => h('s', { class: 'chip' }, r.length > 50 ? `${r.slice(0, 48)}…` : r))) : null,
       t.featured?.length ? h('div', { class: 'removed' }, 'Featuring:', t.featured.map((x) => link(x, `/explore/artist?${qs({ name: x })}`, { class: 'chip' }))) : null,
       h('div', { class: 'row between' }, exploreRow, btn('Search again', searchAgain, { cls: 'sm', ico: 'search' }))),
     h('section', { class: 'card', 'aria-labelledby': 'dest-h' },
-      h('div', { class: 'card-head' }, h('div', null, h('h2', { id: 'dest-h' }, 'Find it on'), h('p', null, 'External searches open the platform in a new tab. They are links, not results.'))),
+      h('div', { class: 'card-head' }, h('div', null, h('h2', { id: 'dest-h' }, 'Find it on'), h('p', null, 'Each opens that site’s own search in a new tab.'))),
       dests),
     h('section', { 'aria-labelledby': 'res-h' }, h('div', { class: 'section-title' }, h('h2', { id: 'res-h' }, 'Results'), h('span', { class: 'muted' }, 'From services the app can query directly')), results));
   refreshLinks();

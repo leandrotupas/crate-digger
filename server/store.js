@@ -161,6 +161,19 @@ export function createStore(db) {
     if (data.provenance !== undefined) out.provenance = JSON.stringify(data.provenance || {});
     if (data.external_ids !== undefined) out.external_ids = JSON.stringify(data.external_ids || {});
     if (data.source_confirmed !== undefined) out.source_confirmed = data.source_confirmed ? 1 : 0;
+    if (data.availability !== undefined) {
+      if (!['', 'free', 'paid', 'unavailable'].includes(data.availability || '')) throw new HttpError(400, 'Unknown availability');
+      out.availability = data.availability || '';
+    }
+    if (data.expected_price !== undefined) {
+      if (data.expected_price === '' || data.expected_price == null) out.expected_price = null;
+      else {
+        const pr = Number(data.expected_price);
+        if (!Number.isFinite(pr) || pr < 0 || pr > 10000) throw new HttpError(400, 'Price must be a positive number');
+        out.expected_price = Math.round(pr * 100) / 100;
+      }
+    }
+    if (data.price_currency !== undefined) out.price_currency = tidy(data.price_currency || '').toUpperCase().slice(0, 3);
     return out;
   }
 
@@ -281,7 +294,7 @@ export function createStore(db) {
       if (!a || !b || a.id === b.id) throw new HttpError(400, 'Choose two different tracks to merge');
       const sets = [];
       const vals = [];
-      for (const k of ['label_id', 'release_id', 'genre_id', 'bpm', 'musical_key', 'camelot', 'energy', 'source', 'source_url', 'store', 'store_url', 'file_path', 'file_format', 'duration_ms', 'artwork_url', 'artwork_source', 'year']) {
+      for (const k of ['label_id', 'release_id', 'genre_id', 'bpm', 'musical_key', 'camelot', 'energy', 'source', 'source_url', 'store', 'store_url', 'file_path', 'file_format', 'duration_ms', 'artwork_url', 'artwork_source', 'year', 'availability', 'expected_price', 'price_currency']) {
         if ((a[k] == null || a[k] === '') && b[k] != null && b[k] !== '') { sets.push(`${k} = ?`); vals.push(b[k]); }
       }
       if (b.notes && b.notes !== a.notes) { sets.push('notes = ?'); vals.push([a.notes, b.notes].filter(Boolean).join('\n\n')); }
@@ -565,6 +578,8 @@ export function createStore(db) {
     r.tracklists = q('SELECT COUNT(*) AS n FROM tracklists WHERE user_id = ?').get(userId).n;
     r.sample_crates = q('SELECT COUNT(*) AS n FROM crates WHERE user_id = ? AND is_sample = 1').get(userId).n;
     r.sample_tracklists = q('SELECT COUNT(*) AS n FROM tracklists WHERE user_id = ? AND is_sample = 1').get(userId).n;
+    r.sets = q('SELECT COUNT(*) AS n FROM sets WHERE user_id = ?').get(userId).n;
+    r.dig_open = q("SELECT COUNT(*) AS n FROM dig_items WHERE user_id = ? AND status = 'open'").get(userId).n;
     for (const k of Object.keys(r)) r[k] = r[k] ?? 0;
     return r;
   }
@@ -593,6 +608,9 @@ export function createStore(db) {
       sources: all('SELECT s.* FROM sources s JOIN tracks t ON t.id = s.track_id WHERE t.user_id = ?', userId),
       acquisitions: all('SELECT a.* FROM acquisitions a JOIN tracks t ON t.id = a.track_id WHERE t.user_id = ?', userId),
       status_history: all('SELECT h.* FROM status_history h JOIN tracks t ON t.id = h.track_id WHERE t.user_id = ?', userId),
+      sets: all('SELECT id, name, notes, created_at, updated_at FROM sets WHERE user_id = ?', userId),
+      set_tracks: all('SELECT st.* FROM set_tracks st JOIN sets s ON s.id = st.set_id WHERE s.user_id = ?', userId),
+      dig_items: all('SELECT id, text, url, context, note, status, track_id, created_at, updated_at FROM dig_items WHERE user_id = ?', userId),
       tracklists: all('SELECT * FROM tracklists WHERE user_id = ?', userId).map(({ user_id, ...t }) => t),
       tracklist_entries: all('SELECT e.* FROM tracklist_entries e JOIN tracklists tl ON tl.id = e.tracklist_id WHERE tl.user_id = ?', userId),
       discovery_steps: all('SELECT d.* FROM discovery_steps d JOIN tracks t ON t.id = d.track_id WHERE t.user_id = ?', userId),
@@ -604,7 +622,7 @@ export function createStore(db) {
     if (data.version > BACKUP_VERSION) throw new HttpError(400, 'This backup was made by a newer version of the app');
     const arr = (k) => (Array.isArray(data[k]) ? data[k] : []);
     return tx(db, () => {
-      for (const t of ['tracks', 'crates', 'tracklists', 'releases', 'artists', 'labels', 'genres', 'tags']) q(`DELETE FROM ${t} WHERE user_id = ?`).run(userId);
+      for (const t of ['sets', 'dig_items', 'tracks', 'crates', 'tracklists', 'releases', 'artists', 'labels', 'genres', 'tags']) q(`DELETE FROM ${t} WHERE user_id = ?`).run(userId);
       const map = {};
       const ins = (table, rows, cols, remap = {}) => {
         map[table] = new Map();
@@ -622,8 +640,8 @@ export function createStore(db) {
       ins('releases', withUser(arr('releases'), 'title'), ['user_id', 'title', 'norm', 'label_id', 'year', 'catalog', 'mbid', 'discogs_id'], { label_id: 'labels' });
       ins('genres', withUser(arr('genres')), ['user_id', 'name', 'norm', 'shortcut', 'position']);
       ins('tags', withUser(arr('tags')), ['user_id', 'name', 'norm']);
-      const trackCols = ['user_id', 'artist_id', 'title', 'version', 'remixer', 'featured', 'label_id', 'release_id', 'genre_id', 'year', 'bpm', 'musical_key', 'camelot', 'energy', 'status', 'source', 'source_url', 'source_confirmed', 'store', 'store_url', 'file_path', 'file_format', 'duration_ms', 'artwork_url', 'artwork_source', 'notes', 'provenance', 'external_ids', 'dedupe_key', 'is_sample', 'created_at', 'updated_at'];
-      const defaults = { version: '', remixer: '', featured: '[]', status: 'wishlist', source: '', source_url: '', source_confirmed: 0, store: '', store_url: '', file_path: '', file_format: '', artwork_url: '', artwork_source: '', notes: '', provenance: '{}', external_ids: '{}', is_sample: 0, created_at: now(), updated_at: now() };
+      const trackCols = ['user_id', 'artist_id', 'title', 'version', 'remixer', 'featured', 'label_id', 'release_id', 'genre_id', 'year', 'bpm', 'musical_key', 'camelot', 'energy', 'status', 'source', 'source_url', 'source_confirmed', 'store', 'store_url', 'file_path', 'file_format', 'duration_ms', 'artwork_url', 'artwork_source', 'notes', 'provenance', 'external_ids', 'dedupe_key', 'is_sample', 'created_at', 'updated_at', 'availability', 'expected_price', 'price_currency'];
+      const defaults = { availability: '', price_currency: '', version: '', remixer: '', featured: '[]', status: 'wishlist', source: '', source_url: '', source_confirmed: 0, store: '', store_url: '', file_path: '', file_format: '', artwork_url: '', artwork_source: '', notes: '', provenance: '{}', external_ids: '{}', is_sample: 0, created_at: now(), updated_at: now() };
       ins('tracks', arr('tracks').map((t) => ({ ...defaults, ...Object.fromEntries(Object.entries(t).filter(([, v]) => v != null)), source_url: safeUrl(t.source_url), store_url: safeUrl(t.store_url), artwork_url: safeUrl(t.artwork_url), user_id: userId, dedupe_key: t.dedupe_key || `${normKey(t.title)}|${t.id}` })), trackCols, { artist_id: 'artists', label_id: 'labels', release_id: 'releases', genre_id: 'genres' });
       ins('crates', arr('crates').map((c) => ({ description: '', genre: '', accent: '#A78BFA', is_sample: 0, position: 0, created_at: now(), updated_at: now(), ...c, cover_url: /^(https:\/\/|data:image\/(png|jpeg|webp|gif);base64,)/.test(c.cover_url || '') ? c.cover_url : '', user_id: userId })), ['user_id', 'name', 'description', 'genre', 'cover_url', 'accent', 'is_sample', 'position', 'created_at', 'updated_at']);
       ins('tracklists', arr('tracklists').map((t) => ({ is_sample: 0, created_at: now(), updated_at: now(), ...t, source_url: safeUrl(t.source_url), user_id: userId })), ['user_id', 'title', 'source_url', 'original_text', 'is_sample', 'created_at', 'updated_at']);
@@ -646,6 +664,9 @@ export function createStore(db) {
       link('status_history', arr('status_history'), ['track_id', 'status', 'changed_at'], { track_id: 'tracks' });
       link('tracklist_entries', arr('tracklist_entries').map((e) => ({ artist: '', title: '', version: '', label: '', featured: '[]', relation: '', status: 'identified', raw_line: '', edited: 0, ...e })), ['tracklist_id', 'position', 'timestamp', 'artist', 'title', 'version', 'label', 'featured', 'relation', 'status', 'raw_line', 'line_no', 'edited', 'track_id'], { tracklist_id: 'tracklists', track_id: 'tracks' });
       // Discovery steps that point at a track id need the new id.
+      ins('sets', arr('sets').map((x) => ({ notes: '', created_at: now(), updated_at: now(), ...x, user_id: userId })), ['user_id', 'name', 'notes', 'created_at', 'updated_at']);
+      link('set_tracks', arr('set_tracks').map((x) => ({ note: '', ...x })), ['set_id', 'track_id', 'position', 'note'], { set_id: 'sets', track_id: 'tracks' });
+      ins('dig_items', arr('dig_items').map((x) => ({ url: '', context: '', note: '', status: 'open', created_at: now(), updated_at: now(), ...x, url: safeUrl(x.url), user_id: userId })), ['user_id', 'text', 'url', 'context', 'note', 'status', 'track_id', 'created_at', 'updated_at'], { track_id: 'tracks' });
       link('discovery_steps', arr('discovery_steps').map((d) => ({ ...d, ref: d.kind === 'track' && map.tracks.get(Number(d.ref)) ? String(map.tracks.get(Number(d.ref))) : d.ref })), ['track_id', 'position', 'kind', 'label', 'ref'], { track_id: 'tracks' });
       if (data.settings) {
         const keep = getSettings(userId);
@@ -696,9 +717,205 @@ export function createStore(db) {
     });
   }
 
+
+  // ---------- sets ----------
+  function listSets(userId) {
+    return q(`SELECT s.*, COUNT(st.id) AS track_count, COALESCE(SUM(t.duration_ms), 0) AS duration_ms
+      FROM sets s LEFT JOIN set_tracks st ON st.set_id = s.id LEFT JOIN tracks t ON t.id = st.track_id
+      WHERE s.user_id = ? GROUP BY s.id ORDER BY s.updated_at DESC`).all(userId);
+  }
+  function getSet(userId, id) {
+    const set = q('SELECT * FROM sets WHERE id = ? AND user_id = ?').get(id, userId);
+    if (!set) throw new HttpError(404, 'Set not found');
+    set.entries = q('SELECT id, track_id, position, note FROM set_tracks WHERE set_id = ? ORDER BY position, id').all(id)
+      .map((e) => ({ ...e, track: getTrack(userId, e.track_id) }));
+    return set;
+  }
+  function createSet(userId, { name, notes = '', trackIds = [] }) {
+    const n = tidy(name);
+    if (!n) throw new HttpError(400, 'A set needs a name');
+    return tx(db, () => {
+      const id = Number(q('INSERT INTO sets (user_id, name, notes) VALUES (?, ?, ?)').run(userId, n.slice(0, 120), String(notes || '')).lastInsertRowid);
+      if (trackIds.length) addToSet(userId, id, trackIds);
+      return getSet(userId, id);
+    });
+  }
+  function updateSet(userId, id, data) {
+    getSet(userId, id);
+    if (data.name !== undefined && !tidy(data.name)) throw new HttpError(400, 'A set needs a name');
+    if (data.name !== undefined) q('UPDATE sets SET name = ? WHERE id = ?').run(tidy(data.name).slice(0, 120), id);
+    if (data.notes !== undefined) q('UPDATE sets SET notes = ? WHERE id = ?').run(String(data.notes || ''), id);
+    q('UPDATE sets SET updated_at = ? WHERE id = ?').run(now(), id);
+    return getSet(userId, id);
+  }
+  function deleteSet(userId, id) {
+    getSet(userId, id);
+    q('DELETE FROM sets WHERE id = ?').run(id);
+  }
+  /** Add tracks at the end, or after `afterEntryId`. A track may appear in a set more than once. */
+  function addToSet(userId, setId, trackIds, afterEntryId = null) {
+    return tx(db, () => {
+      const set = getSet(userId, setId);
+      const ids = trackIds.map(Number).filter((tid) => q('SELECT 1 FROM tracks WHERE id = ? AND user_id = ?').get(tid, userId));
+      if (!ids.length) throw new HttpError(400, 'No tracks to add');
+      const order = set.entries.map((e) => e.id);
+      const at = afterEntryId ? order.indexOf(Number(afterEntryId)) + 1 : order.length;
+      const newIds = ids.map((tid) => Number(q('INSERT INTO set_tracks (set_id, track_id, position) VALUES (?, ?, 0)').run(setId, tid).lastInsertRowid));
+      order.splice(at < 0 ? order.length : at, 0, ...newIds);
+      order.forEach((eid, i) => q('UPDATE set_tracks SET position = ? WHERE id = ?').run(i, eid));
+      q('UPDATE sets SET updated_at = ? WHERE id = ?').run(now(), setId);
+      return getSet(userId, setId);
+    });
+  }
+  function removeFromSet(userId, setId, entryIds) {
+    return tx(db, () => {
+      getSet(userId, setId);
+      for (const eid of entryIds) q('DELETE FROM set_tracks WHERE id = ? AND set_id = ?').run(Number(eid), setId);
+      q('SELECT id FROM set_tracks WHERE set_id = ? ORDER BY position, id').all(setId).forEach((r, i) => q('UPDATE set_tracks SET position = ? WHERE id = ?').run(i, r.id));
+      q('UPDATE sets SET updated_at = ? WHERE id = ?').run(now(), setId);
+      return getSet(userId, setId);
+    });
+  }
+  function reorderSet(userId, setId, entryIds) {
+    return tx(db, () => {
+      const set = getSet(userId, setId);
+      const have = new Set(set.entries.map((e) => e.id));
+      const list = entryIds.map(Number);
+      if (list.length !== have.size || !list.every((x) => have.has(x))) throw new HttpError(400, 'Order must list every track in the set once');
+      list.forEach((eid, i) => q('UPDATE set_tracks SET position = ? WHERE id = ?').run(i, eid));
+      q('UPDATE sets SET updated_at = ? WHERE id = ?').run(now(), setId);
+      return getSet(userId, setId);
+    });
+  }
+  function updateSetEntry(userId, setId, entryId, { note }) {
+    getSet(userId, setId);
+    q('UPDATE set_tracks SET note = ? WHERE id = ? AND set_id = ?').run(String(note || '').slice(0, 500), entryId, setId);
+    return getSet(userId, setId);
+  }
+
+  // ---------- dig queue ----------
+  function listDig(userId) {
+    return q("SELECT * FROM dig_items WHERE user_id = ? ORDER BY status = 'done', created_at DESC, id DESC").all(userId);
+  }
+  function addDig(userId, items) {
+    const list = (Array.isArray(items) ? items : []).map((it) => ({ text: tidy(it.text || ''), url: safeUrl(it.url), context: tidy(it.context || ''), note: String(it.note || '') }))
+      .filter((it) => it.text || it.url);
+    if (!list.length) throw new HttpError(400, 'Nothing to add');
+    if (list.length > 500) throw new HttpError(400, 'Add up to 500 items at a time');
+    return tx(db, () => {
+      for (const it of list) q('INSERT INTO dig_items (user_id, text, url, context, note) VALUES (?, ?, ?, ?, ?)').run(userId, (it.text || it.url).slice(0, 500), it.url, it.context.slice(0, 300), it.note);
+      return { added: list.length, items: listDig(userId) };
+    });
+  }
+  function updateDig(userId, id, data) {
+    const row = q('SELECT * FROM dig_items WHERE id = ? AND user_id = ?').get(id, userId);
+    if (!row) throw new HttpError(404, 'Item not found');
+    const next = { ...row };
+    if (data.text !== undefined) { next.text = tidy(data.text); if (!next.text) throw new HttpError(400, 'Text cannot be empty'); }
+    if (data.note !== undefined) next.note = String(data.note || '');
+    if (data.status !== undefined) { if (!['open', 'done'].includes(data.status)) throw new HttpError(400, 'Unknown status'); next.status = data.status; }
+    if (data.track_id !== undefined) next.track_id = data.track_id && q('SELECT 1 FROM tracks WHERE id = ? AND user_id = ?').get(Number(data.track_id), userId) ? Number(data.track_id) : null;
+    q('UPDATE dig_items SET text = ?, note = ?, status = ?, track_id = ?, updated_at = ? WHERE id = ?').run(next.text, next.note, next.status, next.track_id, now(), id);
+    return q('SELECT * FROM dig_items WHERE id = ?').get(id);
+  }
+  function deleteDig(userId, ids) {
+    return tx(db, () => ids.reduce((n, id) => n + Number(q('DELETE FROM dig_items WHERE id = ? AND user_id = ?').run(Number(id), userId).changes), 0));
+  }
+
+  // ---------- import ----------
+  const IMPORT_UPDATABLE = ['bpm', 'musical_key', 'energy', 'file_path', 'file_format', 'duration_ms', 'label', 'release', 'genre', 'year', 'store', 'expected_price'];
+  /**
+   * Import records (from CSV, rekordbox TXT or XML).
+   * mode: 'both' (add new + update matches), 'add' (new only), 'update' (matches only).
+   * Matching is by artist/title/version, then by local file path. Existing values are kept unless overwrite is set.
+   */
+  function importTracks(userId, records, { mode = 'both', overwrite = false, status = 'in_library', crateId = null, source = 'Import' } = {}) {
+    if (!Array.isArray(records) || !records.length) throw new HttpError(400, 'No rows to import');
+    if (records.length > 20000) throw new HttpError(400, 'Import up to 20,000 tracks at a time');
+    if (!['both', 'add', 'update'].includes(mode)) throw new HttpError(400, 'Unknown import mode');
+    if (!STATUSES.includes(status)) throw new HttpError(400, 'Unknown status');
+    if (crateId != null && !q('SELECT 1 FROM crates WHERE id = ? AND user_id = ?').get(Number(crateId), userId)) throw new HttpError(404, 'Crate not found');
+    const res = { created: 0, updated: 0, unchanged: 0, skipped: 0, errors: [] };
+    const touched = [];
+    tx(db, () => {
+      records.forEach((r, i) => {
+        try {
+          if (!tidy(r.title)) { res.skipped++; return; }
+          const key = dedupeKey(r);
+          let row = q('SELECT * FROM tracks WHERE user_id = ? AND dedupe_key = ?').get(userId, key);
+          if (!row && r.file_path) row = q('SELECT * FROM tracks WHERE user_id = ? AND file_path = ? AND file_path != \'\'').get(userId, String(r.file_path).trim());
+          if (row) {
+            if (mode === 'add') { res.unchanged++; return; }
+            const cur = getTrack(userId, row.id);
+            const patch = {};
+            for (const k of IMPORT_UPDATABLE) {
+              if (r[k] == null || r[k] === '') continue;
+              const has = k === 'musical_key' ? !!cur.camelot : cur[k] != null && cur[k] !== '';
+              if (!has || overwrite) patch[k] = r[k];
+            }
+            if (r.tags?.length) { const merged = [...new Set([...cur.tags, ...r.tags])]; if (merged.length !== cur.tags.length) patch.tags = merged; }
+            if (Object.keys(patch).length) {
+              if (patch.bpm !== undefined) patch.bpm_estimated = false;
+              updateTrack(userId, row.id, patch);
+              res.updated++;
+            } else res.unchanged++;
+            touched.push(row.id);
+          } else {
+            if (mode === 'update') { res.skipped++; return; }
+            const out = saveTrack(userId, { status, source, ...r });
+            if (out.created) res.created++; else res.unchanged++;
+            touched.push(out.track.id);
+          }
+        } catch (e) {
+          res.errors.push({ row: i + 1, title: r.title, error: e.message });
+        }
+      });
+      if (crateId != null && touched.length) addToCrate(userId, crateId, touched);
+    });
+    res.ids = touched;
+    return res;
+  }
+
+  /** Turn a tracklist into a crate: save identified tracks, queue unknown IDs to dig. */
+  function tracklistToCrate(userId, tlId, { name } = {}) {
+    const tl = getTracklist(userId, tlId);
+    return tx(db, () => {
+      let crateName = tidy(name) || tl.title;
+      const base = crateName.slice(0, 74);
+      for (let n = 2; q('SELECT 1 FROM crates WHERE user_id = ? AND name = ? COLLATE NOCASE').get(userId, crateName); n++) crateName = `${base} (${n})`;
+      const crate = createCrate(userId, { name: crateName, description: `From the tracklist “${tl.title}”.` });
+      let created = 0;
+      let existing = 0;
+      const unknown = [];
+      const ids = [];
+      for (const e of tl.entries) {
+        const isId = e.status === 'unknown' || !e.title || /^id$/i.test(e.title) || !e.artist || /^id$/i.test(e.artist);
+        if (isId) { unknown.push(e); continue; }
+        const r = saveTrack(userId, {
+          artist: e.artist, title: e.title, version: e.version, label: e.label, featured: e.featured,
+          source: `Tracklist: ${tl.title}`, source_url: tl.source_url || '', notes: e.timestamp ? `Heard at ${e.timestamp} in “${tl.title}”.` : `From “${tl.title}”.`,
+        }, { discovery: [{ kind: 'tracklist', label: tl.title, ref: String(tl.id) }, { kind: 'artist', label: e.artist }] });
+        if (r.created) created++; else existing++;
+        ids.push(r.track.id);
+        q('UPDATE tracklist_entries SET track_id = ? WHERE id = ?').run(r.track.id, e.id);
+      }
+      if (ids.length) addToCrate(userId, crate.id, ids);
+      const already = new Set(q("SELECT text FROM dig_items WHERE user_id = ? AND status = 'open'").all(userId).map((x) => x.text));
+      let queued = 0;
+      for (const e of unknown) {
+        const text = [e.artist || 'ID', e.title || 'ID'].join(' - ') + (e.version ? ` (${e.version})` : '');
+        const context = `${tl.title}${e.timestamp ? ` @ ${e.timestamp}` : ''}`;
+        if (text !== 'ID - ID' && already.has(text)) continue; // every ID - ID is a different track
+        q('INSERT INTO dig_items (user_id, text, url, context) VALUES (?, ?, ?, ?)').run(userId, text, safeUrl(tl.source_url), context);
+        queued++;
+      }
+      return { crate: getCrate(userId, crate.id), created, existing, queued };
+    });
+  }
+
   function deleteAllData(userId) {
     return tx(db, () => {
-      for (const t of ['tracks', 'crates', 'tracklists', 'releases', 'artists', 'labels', 'tags']) q(`DELETE FROM ${t} WHERE user_id = ?`).run(userId);
+      for (const t of ['sets', 'dig_items', 'tracks', 'crates', 'tracklists', 'releases', 'artists', 'labels', 'tags']) q(`DELETE FROM ${t} WHERE user_id = ?`).run(userId);
       return stats(userId);
     });
   }
@@ -710,5 +927,7 @@ export function createStore(db) {
     listGenres, seedGenres, addGenre, renameGenre, removeGenre, listNames,
     listTracklists, getTracklist, createTracklist, updateTracklist, updateEntry, deleteEntries, deleteTracklist,
     getSettings, updateSettings, stats, backup, restore, loadSample, removeSample, deleteAllData,
+    listSets, getSet, createSet, updateSet, deleteSet, addToSet, removeFromSet, reorderSet, updateSetEntry,
+    listDig, addDig, updateDig, deleteDig, importTracks, tracklistToCrate,
   };
 }

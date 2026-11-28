@@ -1,9 +1,10 @@
-import { h, clear, btn, link, empty, toast, toastError, fmtDate, icon, notice } from '../ui.js';
+import { h, clear, btn, link, empty, toast, toastError, fmtDate, icon, notice, crumb, menu } from '../ui.js';
 import { get, post, put } from '../api.js';
 import { state, refreshCrates, ensureTracks, subscribe } from '../state.js';
 import { navigate } from '../router.js';
 import { crateDialog, deleteCrate, exportCsv, exportM3uDialog, shoppingDialog } from '../actions.js';
-import { trackCollection } from '../tracktable.js';
+import { trackCollection, sortTracks } from '../tracktable.js';
+import { energyChart, bpmChart } from '../charts.js';
 
 export async function render(root, { params }) {
   if (params[0]) return crateDetail(root, Number(params[0]));
@@ -49,7 +50,7 @@ function crateIndex(root) {
   };
   const newCrate = async () => { const c = await crateDialog(); if (c) navigate(`/crates/${c.id}`); };
   root.append(h('div', { class: 'page-head' },
-    h('div', null, h('p', { class: 'eyebrow' }, 'My Crates'), h('h1', 'Crates'), h('p', 'Collections for moods, genres, sets and ideas.')),
+    h('div', null, h('h1', 'Crates'), h('p', 'Group tracks by mood, genre, set or idea. A track can be in any number of crates.')),
     btn('New crate', newCrate, { cls: 'primary', ico: 'plus' })), body);
   draw();
   return subscribe((w) => { if (w === 'crates' || w === 'all') draw(); });
@@ -65,17 +66,21 @@ async function crateDetail(root, id) {
   const drawHead = () => clear(head, h('div', { class: 'crate-head' },
     cover(crate, true),
     h('div', { class: 'stack' },
-      h('p', { class: 'eyebrow' }, link('My Crates', '/crates')),
+      crumb('Crates', '/crates'),
       h('h1', crate.name, crate.is_sample ? h('span', { class: 'badge-kind kind-sample', style: { 'margin-left': '8px', 'vertical-align': 'middle' } }, 'Sample') : null),
       crate.description ? h('p', { class: 'muted' }, crate.description) : null,
       h('p', { class: 'small faint' }, [`${crate.track_count} track${crate.track_count === 1 ? '' : 's'}`, crate.genre, `created ${fmtDate(crate.created_at)}`].filter(Boolean).join(' · ')),
       h('div', { class: 'row' },
         btn('Edit', async () => { const c = await crateDialog(crate); if (c) { crate = c; positions = order(); drawHead(); coll.draw(); } }, { cls: 'sm', ico: 'edit' }),
-        btn('Export M3U8', () => exportM3uDialog(sortedForExport(), crate.name), { cls: 'sm', ico: 'download' }),
-        btn('Export CSV', () => exportCsv(sortedForExport(), crate.name), { cls: 'sm', ico: 'download' }),
-        btn('Shopping list', () => shoppingDialog(tracks()), { cls: 'sm' }),
-        link(h('span', { class: 'row' }, icon('merge'), 'Duplicates'), `/library?view=duplicates&crate=${crate.id}`, { class: 'btn sm ghost' }),
-        btn('Delete crate', async () => { try { if (await deleteCrate(crate)) navigate('/crates'); } catch (e) { toastError(e); } }, { cls: 'sm ghost danger', ico: 'trash' })))));
+        menu('Export', [
+          { label: 'Playlist (M3U8) for rekordbox', ico: 'download', run: () => exportM3uDialog(sortedForExport(), crate.name) },
+          { label: 'Spreadsheet (CSV)', ico: 'download', run: () => exportCsv(sortedForExport(), crate.name) },
+          { label: 'Shopping list', ico: 'copy', run: () => shoppingDialog(tracks()) },
+        ], { ico: 'download', align: 'left' }),
+        menu('More', [
+          { label: 'Find duplicates in this crate', ico: 'merge', run: () => navigate(`/library?view=duplicates&crate=${crate.id}`) },
+          { label: 'Delete crate', ico: 'trash', danger: true, run: async () => { try { if (await deleteCrate(crate)) navigate('/crates'); } catch (e) { toastError(e); } } },
+        ], { cls: 'sm ghost', align: 'left' })))));
   const sortedForExport = () => coll.current();
   const coll = trackCollection({
     getTracks: tracks,
@@ -104,9 +109,18 @@ async function crateDetail(root, id) {
       toast('Crate order updated');
     } catch (err) { toastError(err); }
   });
+  const chartBox = h('details', { class: 'card', style: { 'margin-bottom': '16px' } });
+  const drawCharts = () => {
+    const ordered = sortTracks(tracks(), 'position');
+    const open = chartBox.open;
+    clear(chartBox, h('summary', { style: { cursor: 'pointer', 'font-family': 'var(--font-display)', 'font-weight': '600' } }, 'Energy and BPM in crate order'),
+      h('div', { class: 'charts', style: { 'margin-top': '12px' } }, energyChart(ordered), bpmChart(ordered)));
+    chartBox.open = open;
+  };
+  drawCharts();
   drawHead();
-  root.append(head, h('p', { class: 'faint small', style: { 'margin-bottom': '8px' } }, 'Sorted by crate order, drag rows to reorder. Drag onto a crate in the sidebar to copy tracks there.'), coll.el);
-  const unsub = subscribe(async (w) => { if (w === 'tracks') coll.draw(); if (w === 'crates') { const c = state.crates.find((x) => x.id === id); if (!c) return; crate = { ...crate, ...c }; drawHead(); } });
+  root.append(head, tracks().length ? chartBox : null, coll.el);
+  const unsub = subscribe(async (w) => { if (w === 'tracks') { coll.draw(); drawCharts(); } if (w === 'crates') { const c = state.crates.find((x) => x.id === id); if (!c) return; crate = { ...crate, ...c }; drawHead(); } });
   return unsub;
 }
 

@@ -2,7 +2,7 @@ import { h, clear, btn, link, field, input, select, toast, toastError, confirmDi
 import { get, post, patch, del } from '../api.js';
 import { state, setSettings, refreshAll } from '../state.js';
 import { GROUPS, TOGGLEABLE, MARKETS } from '/shared/platforms.js';
-import { saveFile, canPickFolder, getExportFolder, setExportFolder, shoppingDialog } from '../actions.js';
+import { saveFile, canPickFolder, getExportFolder, setExportFolder, shoppingDialog, importDialog } from '../actions.js';
 import { ensureTracks } from '../state.js';
 
 const FORMATS = ['WAV', 'AIFF', 'FLAC', 'ALAC', 'MP3 320', 'AAC', 'Vinyl'];
@@ -96,7 +96,7 @@ export async function render(root) {
       link('Export crate playlists', '/crates', { class: 'btn sm' }),
       btn('Wishlist shopping list', async () => shoppingDialog(await ensureTracks()), { cls: 'sm' }),
       link('Review tracks missing file paths', '/library?view=in_library', { class: 'btn sm ghost' })),
-    h('p', { class: 'faint small' }, 'rekordbox XML export is not offered yet: it will only be added once it has been tested against real rekordbox libraries. A future local companion app could analyse BPM and key, match files and read rekordbox XML; the browser cannot do those things today.'));
+    h('p', { class: 'faint small' }, 'rekordbox XML can be imported (Library → Import) to bring in BPM, key and file locations, but XML export is not offered until it has been tested against real rekordbox libraries. BPM and key from your audio files come from the local companion: see companion/README.md.'));
 
   // ---- appearance
   const appearance = h('section', { id: 'appearance', class: 'card stack' },
@@ -132,6 +132,7 @@ export async function render(root) {
         btn('Download backup', async () => {
           try { const b = await get('/api/backup'); await saveFile(`backup-${new Date().toISOString().slice(0, 10)}.json`, JSON.stringify(b, null, 2), 'application/json'); } catch (e) { toastError(e); }
         }, { cls: 'primary', ico: 'download' }),
+        btn('Import tracks', () => importDialog({ onDone: drawData }), { ico: 'upload', title: 'CSV, rekordbox TXT or XML' }),
         h('label', { for: 'restore-file', class: 'btn', tabindex: '0', onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); restoreFile.click(); } } }, icon('upload'), 'Restore from backup'), restoreFile),
       h('p', { class: 'faint small' }, 'Backups include tracks, crates, metadata, tags, tracklists with their original text, discovery trails and settings. API keys are left out.'),
       h('hr', { style: { border: 0, 'border-top': '1px solid var(--border)', width: '100%' } }),
@@ -171,7 +172,7 @@ export async function render(root) {
       }, { cls: 'ghost danger' })));
 
   root.append(
-    h('div', { class: 'page-head' }, h('div', null, h('p', { class: 'eyebrow' }, 'Settings'), h('h1', 'Settings'))),
+    h('div', { class: 'page-head' }, h('div', null, h('h1', 'Settings'))),
     h('div', { class: 'settings-grid' },
       h('nav', { class: 'settings-nav', 'aria-label': 'Settings sections' }, sections.map(([id, label]) => h('a', { href: `#${id}`, onclick: (e) => { e.preventDefault(); document.getElementById(id)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); history.replaceState({}, '', `#${id}`); } }, label))),
       h('div', { class: 'stack-lg' }, platforms, market, dj, integ, exportSec, appearance, data, account)));

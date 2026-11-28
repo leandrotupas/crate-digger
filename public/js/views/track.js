@@ -1,8 +1,10 @@
-import { h, clear, btn, icon, link, extLink, art, field, input, select, toast, toastError, confirmDialog, fmtDate, fmtDuration, energyDots, notice, trackName, pbadge, dialog } from '../ui.js';
+import { h, clear, btn, icon, link, extLink, art, field, input, select, toast, toastError, confirmDialog, fmtDate, fmtDuration, energyDots, notice, trackName, pbadge, dialog, crumb } from '../ui.js';
 import { get, patch, post, del, put, qs } from '../api.js';
 import { state, upsertTrack, removeTracks, refreshCrates } from '../state.js';
 import { navigate } from '../router.js';
-import { STATUSES, statusLabel } from '/shared/export.js';
+import { STATUSES, statusLabel, AVAILABILITY } from '/shared/export.js';
+import { isEditLike } from '/shared/dig.js';
+import { addToSetDialog, findEditDialog, splitChips } from '../actions.js';
 import { formatKey, camelotToOpenKey, camelotToMusical } from '/shared/camelot.js';
 import { searchQuery } from '/shared/normalize.js';
 import { platformName } from '/shared/platforms.js';
@@ -10,7 +12,7 @@ import { destinations } from './discover.js';
 import { stepHref } from './explore.js';
 import { statusPill } from '../tracktable.js';
 
-const FIELDS = ['artist', 'title', 'version', 'remixer', 'label', 'release', 'year', 'genre', 'bpm', 'musical_key', 'energy', 'status', 'source', 'source_url', 'store', 'store_url', 'file_path', 'file_format', 'artwork_url', 'notes'];
+const FIELDS = ['artist', 'title', 'version', 'remixer', 'label', 'release', 'year', 'genre', 'bpm', 'musical_key', 'energy', 'status', 'source', 'source_url', 'store', 'store_url', 'file_path', 'file_format', 'artwork_url', 'notes', 'availability', 'expected_price', 'price_currency'];
 
 export async function render(root, { params }) {
   const id = Number(params[0]);
@@ -18,7 +20,7 @@ export async function render(root, { params }) {
   const draw = () => {
     clear(root);
     root.append(
-      h('p', { class: 'eyebrow' }, link('Library', '/library'), t.is_sample ? h('span', { class: 'badge-kind kind-sample', style: { 'margin-left': '8px' } }, 'Sample content') : null),
+      h('div', { class: 'row' }, crumb('Library', '/library'), t.is_sample ? h('span', { class: 'badge-kind kind-sample', style: { 'margin-bottom': '8px' } }, 'Sample content') : null),
       h('div', { class: 'detail' }, side(), mainCol()));
   };
 
@@ -30,6 +32,8 @@ export async function render(root, { params }) {
       t.artwork_url ? h('p', { class: 'faint small' }, `Artwork: ${t.artwork_source || 'link'}`) : h('p', { class: 'faint small' }, 'No artwork. Add an image URL from the release page if you like.'),
       h('div', { class: 'stack', style: { gap: '6px' } },
         link(h('span', { class: 'row' }, icon('match'), 'Find compatible tracks'), `/match/${t.id}`, { class: 'btn primary' }),
+        btn('Add to set', () => addToSetDialog([t.id]), { ico: 'sets' }),
+        isEditLike(t) ? btn('Find the edit', () => findEditDialog(t, { onSaved: () => reload() }), { ico: 'link' }) : null,
         t.artist ? link(h('span', { class: 'row' }, icon('explore'), 'Explore track'), `/explore/track?${qs({ artist: t.artist, title: t.title, mbid: t.external_ids?.musicbrainz })}`, { class: 'btn' }) : null,
         btn('Delete track', async () => {
           if (!await confirmDialog({ title: `Delete “${t.title}”?`, text: 'It is removed from your library and all crates, with notes, sources and purchase records. This cannot be undone.', confirm: 'Delete track' })) return;
@@ -39,22 +43,21 @@ export async function render(root, { params }) {
 
   function facts() {
     const fact = (k, v, extra) => h('div', { class: 'fact' }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v || h('span', { class: 'faint' }, '—'), extra));
-    const est = (k) => (t.provenance?.[k] === 'estimated' ? h('span', { class: 'badge-kind kind-est', style: { 'margin-left': '6px' } }, 'est.') : null);
-    return h('div', { class: 'facts' },
+    const est = (k) => (t.provenance?.[k] === 'estimated' ? h('span', { class: 'badge-kind kind-est', style: { 'margin-left': '6px' }, title: 'Estimated from the audio' }, 'est.') : null);
+    return h('div', { class: 'facts-row' },
       fact('BPM', t.bpm ? h('span', { class: 'num' }, t.bpm) : null, est('bpm')),
-      fact('Camelot', t.camelot ? h('span', { class: 'mono' }, t.camelot) : null, est('camelot')),
-      fact('Key', t.camelot ? camelotToMusical(t.camelot) : null),
-      fact('Open Key', t.camelot ? h('span', { class: 'mono' }, camelotToOpenKey(t.camelot)) : null),
+      fact('Key', t.camelot ? h('span', null, h('span', { class: 'mono' }, t.camelot), h('span', { class: 'muted' }, ` ${camelotToMusical(t.camelot)}, Open Key ${camelotToOpenKey(t.camelot)}`)) : null, est('camelot')),
       fact('Energy', energyDots(t.energy)),
       fact('Status', statusPill(t.status)),
-      fact('Duration', t.duration_ms ? h('span', { class: 'num' }, fmtDuration(t.duration_ms)) : null),
-      fact('Year', t.year));
+      t.duration_ms ? fact('Length', h('span', { class: 'num' }, fmtDuration(t.duration_ms))) : null,
+      t.year ? fact('Year', t.year) : null);
   }
 
   function mainCol() {
     return h('div', { class: 'stack-lg' },
       h('header', null,
         h('h1', t.title, t.version ? h('span', { class: 'muted' }, ` (${t.version})`) : null),
+        splitChips(t, async (o) => { try { upsertTrack(await patch(`/api/tracks/${t.id}`, { title: o.title, version: o.version, ...(o.remixer && !t.remixer ? { remixer: o.remixer } : {}) })); toast('Title and version split'); await reload(); } catch (e) { toastError(e); } }),
         h('p', { class: 'artist-line' }, t.artist ? link(t.artist, `/explore/artist?${qs({ name: t.artist })}`) : 'Unknown artist',
           t.featured?.length ? [' feat. ', t.featured.flatMap((f, i) => [i ? ', ' : '', link(f, `/explore/artist?${qs({ name: f })}`)])] : null,
           t.remixer ? [' · remix by ', link(t.remixer, `/explore/artist?${qs({ name: t.remixer })}`)] : null),
@@ -63,12 +66,12 @@ export async function render(root, { params }) {
             .filter(Boolean).flatMap((x, i) => (i ? [' · ', x] : [x]))),
         t.tags.length ? h('div', { class: 'chips', style: { 'margin-top': '10px' } }, t.tags.map((g) => h('span', { class: 'chip' }, g))) : null),
       facts(),
-      editForm(),
       cratesCard(),
+      editForm(),
       acquisitionCard(),
       trailCard(),
       relatedCard(),
-      h('section', { class: 'card' }, h('div', { class: 'card-head' }, h('h2', 'Find it on'), h('p', null, 'External searches, opened in a new tab.')), destinations(searchQuery(t), t)),
+      h('section', { class: 'section' }, h('div', { class: 'card-head' }, h('h2', 'Find it on'), h('p', null, 'Each opens that site’s own search in a new tab.')), destinations(searchQuery(t), t)),
       sourcesCard(),
       historyCard());
   }
@@ -90,6 +93,9 @@ export async function render(root, { params }) {
       store: input({ value: t.store, list: 'store-list2' }), store_url: input({ type: 'url', value: t.store_url }),
       file_path: input({ value: t.file_path, placeholder: state.settings.musicDir ? `Relative to ${state.settings.musicDir}, or a full path` : 'D:\\Music\\House\\track.aiff', class: 'mono', spellcheck: 'false' }),
       file_format: input({ value: t.file_format, list: 'fmt-list', placeholder: 'WAV, AIFF, FLAC, MP3 320' }),
+      availability: select(AVAILABILITY, t.availability || ''),
+      expected_price: h('input', { type: 'number', min: 0, step: '0.01', value: t.expected_price ?? '', placeholder: '1.50' }),
+      price_currency: input({ value: t.price_currency || '', maxlength: 3, placeholder: 'GBP' }),
       artwork_url: input({ type: 'url', value: t.artwork_url, placeholder: 'https://…' }),
       tags: input({ value: t.tags.join(', '), placeholder: 'Comma separated' }),
       notes: h('textarea', { rows: 3, value: t.notes }),
@@ -113,6 +119,7 @@ export async function render(root, { params }) {
         artist: f.artist.value, title: f.title.value, version: f.version.value, remixer: f.remixer.value, label: f.label.value, release: f.release.value, year: f.year.value,
         genre: f.genre.value, bpm: f.bpm.value, musical_key: f.musical_key.value, energy: f.energy.value, status: f.status.value, source: f.source.value,
         source_url: f.source_url.value, store: f.store.value, store_url: f.store_url.value, file_path: f.file_path.value, file_format: f.file_format.value,
+        availability: f.availability.value, expected_price: f.expected_price.value, price_currency: f.price_currency.value.toUpperCase(),
         artwork_url: f.artwork_url.value, notes: f.notes.value,
       };
       const body = {};
@@ -145,8 +152,8 @@ export async function render(root, { params }) {
         saveBtn.disabled = false;
       }
     }
-    const form = h('form', { class: 'card stack', 'aria-labelledby': 'edit-h', onsubmit: (e) => { e.preventDefault(); save(); } },
-      h('div', { class: 'card-head' }, h('h2', { id: 'edit-h' }, 'Metadata'), h('p', null, 'Everything here can be changed at any time.')),
+    const form = h('form', { class: 'section', 'aria-labelledby': 'edit-h', onsubmit: (e) => { e.preventDefault(); save(); } },
+      h('div', { class: 'card-head' }, h('h2', { id: 'edit-h' }, 'Metadata')),
       h('datalist', { id: 'lbl-list' }),
       h('datalist', { id: 'gen-list' }, state.genres.map((g) => h('option', { value: g.name }))),
       h('datalist', { id: 'store-list2' }, ['Bandcamp', 'Beatport', 'Traxsource', 'Juno Download', 'Qobuz', 'Discogs', 'Apple Music'].map((s) => h('option', { value: s }))),
@@ -160,6 +167,7 @@ export async function render(root, { params }) {
         field('Energy', f.energy), field('Status', f.status)),
       h('div', { class: 'grid-3' }, field('Source', f.source, 'Where you found it'), field('Source link', f.source_url), h('label', { class: 'check small', style: { 'align-self': 'end', 'padding-bottom': '10px' } }, f.source_confirmed, 'Source confirmed')),
       h('div', { class: 'grid-2' }, field('Store', f.store, 'Where it can be bought'), field('Store link', f.store_url)),
+      h('div', { class: 'grid-3' }, field('Availability', f.availability, 'Free download, paid, or not for sale'), field('Expected price', f.expected_price), field('Currency', f.price_currency)),
       h('div', { class: 'grid-3' }, h('div', { style: { 'grid-column': 'span 2' } }, field('Local file path', f.file_path, 'Used for M3U8 playlists. The app never moves or reads your files.')), field('File format', f.file_format)),
       h('div', { class: 'grid-2' }, field('Artwork URL', f.artwork_url), field('Tags', f.tags)),
       field('Notes', f.notes),
@@ -171,7 +179,7 @@ export async function render(root, { params }) {
 
   function cratesCard() {
     const member = new Set(t.crates.map((c) => c.id));
-    return h('section', { class: 'card stack' }, h('div', { class: 'card-head' }, h('h2', 'Crates'), h('p', null, 'Tick to add or remove. The track stays one record.')),
+    return h('section', { class: 'section' }, h('div', { class: 'card-head' }, h('h2', 'Crates'), h('p', null, 'Tick to add or remove. The track stays one record.')),
       state.crates.length ? h('div', { class: 'toggle-list' }, state.crates.map((c) => h('label', null,
         h('input', { type: 'checkbox', checked: member.has(c.id), onchange: async (e) => {
           try {
@@ -195,7 +203,7 @@ export async function render(root, { params }) {
       format: input({ list: 'fmt-list', value: t.file_format || '' }),
     };
     const markPurchased = h('input', { type: 'checkbox', checked: t.status === 'wishlist' });
-    return h('section', { class: 'card stack' },
+    return h('section', { class: 'section' },
       h('div', { class: 'card-head' }, h('h2', 'Acquisition'), h('p', null, 'Purchased, downloaded and in your DJ library are tracked separately.')),
       t.acquisitions.length ? h('div', { class: 'list' }, t.acquisitions.map((a) => h('div', { class: 'list-item' },
         icon('check'),
@@ -225,7 +233,7 @@ export async function render(root, { params }) {
 
   function trailCard() {
     const steps = t.discovery;
-    return h('section', { class: 'card stack' },
+    return h('section', { class: 'section' },
       h('div', { class: 'card-head' }, h('h2', 'Discovery trail'), h('p', null, 'How you found this track.')),
       steps.length ? h('div', { class: 'trail' }, [...steps, { kind: 'track', label: trackName(t), current: true }].flatMap((s, i) => [
         i ? h('span', { class: 'arrow', 'aria-hidden': 'true' }, '→') : null,
@@ -258,18 +266,18 @@ export async function render(root, { params }) {
 
   function relatedCard() {
     const row = (x) => h('div', { class: 'list-item' }, art(x.artwork_url, { size: 'sm' }), h('div', { class: 'grow' }, link(h('span', { class: 't1' }, x.title, x.version ? ` (${x.version})` : ''), `/track/${x.id}`), h('div', { class: 'small muted' }, x.artist)));
-    return h('section', { class: 'card stack' },
+    return h('section', { class: 'section' },
       h('div', { class: 'card-head' }, h('h2', 'Related in your library')),
       h('div', { class: 'grid-2' },
         h('div', null, h('h3', { class: 'small muted' }, t.artist ? `More from ${t.artist}` : 'Same artist'), t.same_artist.length ? h('div', { class: 'list' }, t.same_artist.map(row)) : h('p', { class: 'faint small' }, 'None saved.'),
-          t.artist ? link(`Explore ${t.artist} →`, `/explore/artist?${qs({ name: t.artist })}`, { class: 'small' }) : null),
+          t.artist ? link(`Explore ${t.artist}`, `/explore/artist?${qs({ name: t.artist })}`, { class: 'small' }) : null),
         h('div', null, h('h3', { class: 'small muted' }, t.label ? `More on ${t.label}` : 'Same label'), t.same_label.length ? h('div', { class: 'list' }, t.same_label.map(row)) : h('p', { class: 'faint small' }, 'None saved.'),
-          t.label ? link(`Explore ${t.label} →`, `/explore/label?${qs({ name: t.label })}`, { class: 'small' }) : null)));
+          t.label ? link(`Explore ${t.label}`, `/explore/label?${qs({ name: t.label })}`, { class: 'small' }) : null)));
   }
 
   function sourcesCard() {
-    return h('section', { class: 'card stack' },
-      h('div', { class: 'card-head' }, h('h2', 'Sources'), h('p', null, 'Results and links this track was saved from.')),
+    return h('details', { class: 'section' },
+      h('summary', null, h('h2', `Sources (${t.sources.length})`)),
       t.sources.length ? h('div', { class: 'list' }, t.sources.map((s) => h('div', { class: 'list-item' }, pbadge(s.platform), h('div', { class: 'grow' }, h('div', { class: 't1' }, platformName(s.platform)), s.url ? extLink(s.url.replace(/^https?:\/\/(www\.)?/, '').slice(0, 70), s.url, { class: 'small' }) : null),
         h('span', { class: 'faint small' }, fmtDate(s.created_at)),
         btn('', async () => { try { t = await del(`/api/tracks/${t.id}/sources/${s.id}`); draw(); toast('Source removed'); } catch (e) { toastError(e); } }, { cls: 'sm icon ghost', ico: 'x', title: 'Remove source' })))) : h('p', { class: 'muted small' }, 'No linked sources.'),
@@ -277,7 +285,7 @@ export async function render(root, { params }) {
   }
 
   function historyCard() {
-    return h('section', { class: 'card stack' }, h('h2', 'History'),
+    return h('details', { class: 'section' }, h('summary', null, h('h2', 'History')),
       h('ul', { class: 'plain timeline' },
         t.status_history.map((s) => h('li', null, h('span', { class: 'faint nowrap' }, fmtDate(s.changed_at, { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })), h('span', null, `Status: ${statusLabel(s.status)}`))),
         h('li', null, h('span', { class: 'faint nowrap' }, fmtDate(t.created_at)), h('span', null, 'Added to library'))));
