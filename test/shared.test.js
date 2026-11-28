@@ -174,3 +174,23 @@ test('exports', () => {
   assert.equal(s[0].store, 'Bandcamp');
   assert.equal(s[0].items[0].linkKind, 'search');
 });
+
+test('time ranges like 00:00-02:09 are timestamps, not part of the artist', () => {
+  const { entries, ignored } = parseTracklist(`00:00-02:09  Addison Rae – Fame Is A Gun (Frost Children Remix) MASTER 48khz 24 bit
+02:10-04:47 Ninajirachi, Frost Children – Fuck My Computer (Frost Children Remix)
+32:18-33:49 CUTN
+34:58-36:15 2HOLLIS – FLASH (DEVAULT REMIX) CLUB EDIT
+59:04-1:00:17 Addison Rae – Fame Is a Gun (BRAZILIAN FUNK REMIX)`);
+  assert.equal(ignored.length, 0);
+  assert.deepEqual(entries.map((e) => [e.timestamp, e.end_timestamp, e.artist]), [
+    ['00:00', '02:09', 'Addison Rae'], ['02:10', '04:47', 'Ninajirachi, Frost Children'], ['32:18', '33:49', ''],
+    ['34:58', '36:15', '2HOLLIS'], ['59:04', '1:00:17', 'Addison Rae'],
+  ]);
+  assert.equal(entries[0].title, 'Fame Is A Gun');
+  assert.equal(entries[0].version, 'Frost Children Remix');
+  assert.equal(entries[2].title, 'CUTN');
+  assert.equal(entries[2].status, 'unknown');
+  assert.equal(entries[3].version, 'DEVAULT REMIX / CLUB EDIT');
+  assert.equal(entries[4].seconds, 3544);
+  assert.equal(parseTrackLine('00:00-02:09 Addison Rae – Fame Is A Gun').artist, 'Addison Rae');
+});

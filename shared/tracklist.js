@@ -1,7 +1,9 @@
 // DJ mix tracklist parser. Keeps every original line for reference.
 import { tidy, stripNoise, parseTrackLine, SEP_RE, formatTrack, dedupeKey } from './normalize.js';
 
-const TS_RE = /^\s*[[(]?((?:\d{1,2}:)?\d{1,3}:\d{2})[\])]?\s*[-–|.:]?\s*/;
+const TIME = '(?:\\d{1,2}:)?\\d{1,3}:\\d{2}';
+// "00:00", "[1:23:45]" and ranges like "00:00-02:09" or "59:04 – 1:00:17" (start and end of the track).
+const TS_RE = new RegExp(`^\\s*[[(]?(${TIME})(?:\\s*[-–—~]\\s*(${TIME}))?[\\])]?\\s*[-–|.:]?\\s*`);
 const NUM_RE = /^\s*(?:#\s*)?(\d{1,3})\s*[.)\]:]\s*|^\s*(0\d|\d{1,3}(?=\s*[-–]\s))\s*[-–]?\s+/;
 
 // Lines that are clearly not tracks.
@@ -56,17 +58,18 @@ export function parseTracklist(input) {
 
     // Lines with only a number or only a timestamp (1001Tracklists copies)
     if (/^\s*\d{1,3}\s*[.)]?\s*$/.test(s)) { pendingNumber = Number(s.match(/\d+/)[0]); return; }
-    const onlyTs = s.match(/^\s*[[(]?((?:\d{1,2}:)?\d{1,3}:\d{2})[\])]?\s*$/);
+    const onlyTs = s.match(new RegExp(`^\\s*[[(]?(${TIME})(?:\\s*[-–—~]\\s*${TIME})?[\\])]?\\s*$`));
     if (onlyTs) { pendingTs = onlyTs[1]; return; }
 
     if (NOISE_RE.some((re) => re.test(s))) { ignored.push({ line: lineNo, raw, reason: 'Not a track' }); return; }
 
     let timestamp = null;
+    let endTimestamp = null;
     let number = null;
     // Timestamp and numbering can appear in either order.
     for (let k = 0; k < 2; k++) {
       const t = s.match(TS_RE);
-      if (t && !timestamp) { timestamp = t[1]; s = s.slice(t[0].length); continue; }
+      if (t && !timestamp) { timestamp = t[1]; endTimestamp = t[2] || null; s = s.slice(t[0].length); continue; }
       const n = s.match(NUM_RE);
       if (n && number == null) {
         const after = s.slice(n[0].length);
@@ -85,6 +88,14 @@ export function parseTracklist(input) {
 
     const cleaned = stripNoise(s).text;
     if (!SEP_RE.test(cleaned) && !/^\s*id\s*$/i.test(cleaned)) {
+      // A timestamped line without an artist is still a track: keep it as a title to identify.
+      if (timestamp && cleaned && /\p{L}/u.test(cleaned)) {
+        const e = entryFrom(cleaned, { line: lineNo, raw, timestamp, end_timestamp: endTimestamp, seconds: toSeconds(timestamp), number, playedWith, relation: playedWith ? 'w/' : '' });
+        e.artist = '';
+        e.status = 'unknown';
+        entries.push(e);
+        return;
+      }
       ignored.push({ line: lineNo, raw, reason: 'No artist–title separator' });
       return;
     }
@@ -96,6 +107,7 @@ export function parseTracklist(input) {
         line: lineNo,
         raw,
         timestamp,
+        end_timestamp: endTimestamp,
         seconds: toSeconds(timestamp),
         number,
         playedWith: playedWith || j > 0,

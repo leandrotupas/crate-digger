@@ -65,12 +65,14 @@ export function stripNoise(input) {
   take(/(?:^|\s)#[\p{L}\p{N}_]+/gu);
   take(/(?:^|\s)@[\p{L}\p{N}_.]+(?=\s|$)/gu);
   // Leading timestamps like 00:00, [1:23:45], (12:30)
-  take(/^\s*[[(]?\d{1,2}(?::\d{2}){1,2}[\])]?\s*[-–|.:]?\s*/);
+  take(/^\s*[[(]?\d{1,2}(?::\d{2}){1,2}(?:\s*[-–—~]\s*\d{1,2}(?::\d{2}){1,2})?[\])]?\s*[-–|.:]?\s*/);
   // Leading track numbers: "01.", "1)", "#3", "03 -" but not bare years or titles like "808 State"
   take(/^\s*(?:#\s*\d{1,3}|\d{1,3}\s*[.)\]]|\d{1,2}\s+-\s+)\s*/);
   const before = s;
   s = stripPromoBrackets(s);
   if (s !== before) removed.push(...diffBrackets(before, s));
+  // Trailing file descriptors from uploads: "MASTER 48khz 24 bit", "WAV", "320kbps", "final master v2"
+  take(/(?:\s+(?:(?:final\s+)?master(?:ed)?(?:\s*v?\d+)?|\d{2,3}(?:\.\d)?\s*k?hz|\d{2}\s*-?\s*bits?|wav|aiff?|flac|mp3|\d{3}\s*kbps|hq|hi-?res))+\s*$/i);
   // Trailing promo phrases without brackets, after a separator: "Title | FREE DOWNLOAD", "Title - OUT NOW"
   take(/\s*[|/•]\s*(?:free\s*(?:download|dl)|out now|premiere|official (?:music )?video|buy link[^|]*)\s*!*\s*$/i);
   take(/\s+(?:free\s*(?:download|dl)|out now)\s*!*\s*$/i);
@@ -129,6 +131,13 @@ export function splitVersion(rawTitle) {
     else if (m[1] === '[' && /^[A-Z0-9 &.'\-/]+$/.test(inner) && inner.length > 1) label = label || inner; // 1001TL "[LABEL]"
     else break;
     title = title.slice(0, m.index);
+  }
+  // Version words continuing after brackets: "Flash (Devault Remix) Club Edit"
+  const after = title.match(/^(.*[)\]])\s+((?:club|extended|radio|vip|dub|original|short|long|festival|intro|outro)\s+(?:edit|mix|version|dub))$/i);
+  if (after) {
+    versions.push(after[2]);
+    title = after[1];
+    while ((m = title.match(/\s*([[(])\s*([^()[\]]+?)\s*[)\]]\s*$/)) && VERSION_WORDS.test(m[2])) { versions.unshift(m[2].trim()); title = title.slice(0, m.index); }
   }
   // Unbracketed trailing " - Extended Mix" style
   const dash = title.match(/\s+[-–]\s+([^-–]*\b(?:mix|remix|edit|dub|vip|version|rework|bootleg|instrumental)\b[^-–]*)$/i);
