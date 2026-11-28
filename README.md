@@ -2,14 +2,11 @@
 
 Music discovery, crate digging and DJ library management. **Find it. Follow it. Collect it. Play it.**
 
-A self-contained app inside this repository. It is separate from the portfolio site: the Astro build, its tokens and its pages are not affected.
-
 ## Run it
 
 Requires Node.js 22.13 or later. There are no npm dependencies.
 
 ```bash
-cd crate-digger
 npm start
 ```
 
@@ -18,7 +15,7 @@ Open http://127.0.0.1:4777 and create an account. On Windows use `npm.cmd start`
 | Variable | Default | Purpose |
 |---|---|---|
 | `PORT` / `HOST` | `4777` / `127.0.0.1` | Where the server listens |
-| `CRATE_DIGGER_DB` | `crate-digger/data/crate-digger.db` | SQLite database file |
+| `CRATE_DIGGER_DB` | `data/crate-digger.db` | SQLite database file |
 | `CRATE_DIGGER_CONTACT` | `self-hosted` | Contact text in the User-Agent that MusicBrainz asks API clients to send |
 | `CRATE_DIGGER_SECURE_COOKIE` | off | Set to `1` when served over HTTPS |
 | `NODE_USE_ENV_PROXY` | off | Set to `1` if your network requires an HTTPS proxy |
